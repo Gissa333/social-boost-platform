@@ -1,0 +1,1101 @@
+package com.waqas.socialboost
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.Base64
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.TextView
+import com.waqas.socialboost.data.AccountEvent
+import com.waqas.socialboost.data.AccountReport
+import com.waqas.socialboost.data.AppNotification
+import com.waqas.socialboost.data.BoostUser
+import com.waqas.socialboost.data.Categories
+import com.waqas.socialboost.data.CoinRules
+import com.waqas.socialboost.data.CoinTransaction
+import com.waqas.socialboost.data.DiscoveryLogic
+import com.waqas.socialboost.data.Platform
+import com.waqas.socialboost.data.ReportLogic
+import com.waqas.socialboost.data.SocialAccount
+import com.waqas.socialboost.data.UsernameRules
+import com.waqas.socialboost.net.BoostRepository
+import com.waqas.socialboost.net.FirebaseConfig
+import com.waqas.socialboost.net.createRepository
+import com.waqas.socialboost.ui.Palette
+import com.waqas.socialboost.ui.addFull
+import com.waqas.socialboost.ui.addWeighted
+import com.waqas.socialboost.ui.card
+import com.waqas.socialboost.ui.column
+import com.waqas.socialboost.ui.dp
+import com.waqas.socialboost.ui.input
+import com.waqas.socialboost.ui.primaryButton
+import com.waqas.socialboost.ui.rounded
+import com.waqas.socialboost.ui.row
+import com.waqas.socialboost.ui.scrollOf
+import com.waqas.socialboost.ui.softButton
+import com.waqas.socialboost.ui.space
+import com.waqas.socialboost.ui.text
+import com.waqas.socialboost.ui.toast
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+// © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة.
+
+/**
+ * منصة «روّج حسابك» لترويج واكتشاف حسابات تيك توك وإنستغرام
+ * وفيسبوك. العملات الداخلية للإبراز داخل المنصة فقط، والزائر
+ * ينتقل للحساب ويتابع باختياره الحر؛ لا مكافأة على المتابعة
+ * ولا قراءة لحالة متابعة على أي منصة خارجية.
+ */
+class MainActivity : Activity() {
+
+    private lateinit var repo: BoostRepository
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var me: BoostUser? = null
+    private var accounts: List<SocialAccount> = emptyList()
+    private var transactions: List<CoinTransaction> = emptyList()
+    private var events: List<AccountEvent> = emptyList()
+    private var notifications: List<AppNotification> = emptyList()
+    private var reports: List<AccountReport> = emptyList()
+
+    private var tab = "discover"
+    private var authMode = "login"
+    private var busy = false
+
+    // مسودات محفوظة خارج الشاشة حتى لا تُمسح الخانات أثناء الكتابة.
+    private var draftName = ""
+    private var draftEmail = ""
+    private var draftPassword = ""
+    private var draftReferral = ""
+    private var draftSearch = ""
+    private var draftProfileName = ""
+    private var draftPhoto = ""
+    private var filterPlatform: String? = null
+    private var filterCategory: String? = null
+    private var reportMonthly = false
+
+    private var editingAccount: SocialAccount? = null
+    private var formPlatform = Platform.TIKTOK
+    private var formUsername = ""
+    private var formDisplayName = ""
+    private var formCategory = Categories.ALL.first()
+    private var formDescription = ""
+    private var formPublished = true
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        repo = createRepository(this)
+        showSplash()
+        // شاشة البداية تنتقل حتمًا بعد مهلة قصيرة مهما حدث.
+        mainHandler.postDelayed({
+            if (repo.isSignedIn) loadAll { renderMain() } else renderAuth()
+        }, 1200)
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ---------- أدوات عامة ----------
+
+    private fun <T> runRepo(
+        block: () -> T,
+        onDone: (T) -> Unit = {},
+        onError: (String) -> Unit = { toast(it) }
+    ) {
+        if (busy) return
+        busy = true
+        executor.execute {
+            try {
+                val result = block()
+                runOnUiThread { busy = false; onDone(result) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    busy = false
+                    onError(e.message ?: "تعذر إتمام العملية، حاول لاحقًا.")
+                }
+            }
+        }
+    }
+
+    private fun loadAll(after: () -> Unit) {
+        runRepo({
+            val user = repo.fetchMe()
+            val all = repo.fetchAccounts()
+            val txs = repo.fetchTransactions()
+            val evs = repo.fetchMyEvents()
+            val notifs = repo.fetchNotifications()
+            val reps = if (user?.isAdmin == true) repo.fetchReports() else emptyList()
+            listOf(user, all, txs, evs, notifs, reps)
+        }, onDone = { result ->
+            @Suppress("UNCHECKED_CAST")
+            me = result[0] as BoostUser?
+            @Suppress("UNCHECKED_CAST")
+            accounts = result[1] as List<SocialAccount>
+            @Suppress("UNCHECKED_CAST")
+            transactions = result[2] as List<CoinTransaction>
+            @Suppress("UNCHECKED_CAST")
+            events = result[3] as List<AccountEvent>
+            @Suppress("UNCHECKED_CAST")
+            notifications = result[4] as List<AppNotification>
+            @Suppress("UNCHECKED_CAST")
+            reports = result[5] as List<AccountReport>
+            if (draftProfileName.isBlank()) draftProfileName = me?.name ?: ""
+            if (draftPhoto.isBlank()) draftPhoto = me?.photo ?: ""
+            checkBoostExpiry()
+            after()
+        }, onError = { message ->
+            toast(message)
+            if (repo.isSignedIn) renderMain() else renderAuth()
+        })
+    }
+
+    private fun checkBoostExpiry() {
+        val prefs = getSharedPreferences("boost_local", MODE_PRIVATE)
+        val notified = prefs.getStringSet("expiryNotified", emptySet()) ?: emptySet()
+        val now = System.currentTimeMillis()
+        val expired = accounts.filter {
+            it.ownerId == repo.uid && it.boostUntil in 1 until now &&
+                now - it.boostUntil < 7L * 86400000L &&
+                "${it.id}:${it.boostUntil}" !in notified
+        }
+        if (expired.isEmpty()) return
+        val updated = notified.toMutableSet()
+        expired.forEach { updated.add("${it.id}:${it.boostUntil}") }
+        prefs.edit().putStringSet("expiryNotified", updated).apply()
+        executor.execute {
+            expired.forEach {
+                try {
+                    repo.notifySelf(
+                        "انتهى إبراز حسابك",
+                        "انتهت فترة إبراز @${it.username}، تستطيع تجديدها بالعملات من حساباتي."
+                    )
+                } catch (e: Exception) { /* إشعار محلي تاليًا */ }
+            }
+        }
+        expired.forEach { toast("انتهى إبراز @${it.username}") }
+    }
+
+    private fun watch(edit: EditText, setter: (String) -> Unit) {
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                setter(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+    }
+
+    private fun fmtDate(millis: Long): String =
+        if (millis <= 0) "—"
+        else SimpleDateFormat("yyyy/MM/dd HH:mm", Locale("ar")).format(Date(millis))
+
+    private fun boostRemainingText(account: SocialAccount): String {
+        val remaining = account.boostRemainingMs()
+        if (remaining <= 0) return "غير مبرز"
+        val days = remaining / 86400000L
+        val hours = (remaining % 86400000L) / 3600000L
+        return when {
+            days > 0 -> "مبرز: باقي $days يوم و$hours ساعة"
+            hours > 0 -> "مبرز: باقي $hours ساعة"
+            else -> "مبرز: أقل من ساعة"
+        }
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            toast("تعذر فتح الرابط على هذا الهاتف.")
+        }
+    }
+
+    // ---------- شاشة البداية والدخول ----------
+
+    private fun showSplash() {
+        val root = column(24).apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(Palette.DEEP)
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(150), dp(150))
+        }
+        root.addView(icon)
+        root.addFull(text("روّج حسابك", 34f, Color.WHITE, true, Gravity.CENTER), 16)
+        root.addFull(
+            text(
+                "اكتشف حسابات تيك توك وإنستغرام وفيسبوك،\nوأبرز حسابك بالعملات داخل المنصة",
+                16f, Color.WHITE, false, Gravity.CENTER
+            ), 8
+        )
+        setContentView(root)
+    }
+
+    private fun renderAuth() {
+        val root = column(20)
+        root.addFull(text("روّج حسابك", 30f, Palette.DEEP, true, Gravity.CENTER), 12)
+        root.addFull(
+            text(
+                "منصة ترويج واكتشاف حسابات اجتماعية. العملات للإبراز داخل المنصة، والمتابعة اختيار حر للزائر.",
+                15f, Palette.MUTED, false, Gravity.CENTER
+            ), 6
+        )
+        if (repo.isDemo) {
+            root.addFull(demoBanner(), 14)
+        }
+        val toggle = row()
+        toggle.addWeighted(softButton("تسجيل الدخول") { authMode = "login"; renderAuth() })
+        toggle.addWeighted(softButton("حساب جديد") { authMode = "register"; renderAuth() })
+        root.addFull(toggle, 16)
+
+        if (authMode == "register") {
+            val nameInput = input("الاسم الكامل", draftName)
+            watch(nameInput) { draftName = it }
+            root.addFull(nameInput, 10)
+        }
+        val emailInput = input("البريد الإلكتروني", draftEmail)
+        watch(emailInput) { draftEmail = it }
+        root.addFull(emailInput, 10)
+        val passInput = input("كلمة المرور", draftPassword, password = true)
+        watch(passInput) { draftPassword = it }
+        root.addFull(passInput, 10)
+        if (authMode == "register") {
+            val referralInput = input("كود دعوة صديق (اختياري)", draftReferral)
+            watch(referralInput) { draftReferral = it }
+            root.addFull(referralInput, 10)
+        }
+        root.addFull(primaryButton(
+            if (authMode == "register") "إنشاء الحساب والحصول على ${CoinRules.WELCOME_COINS} عملة"
+            else "تسجيل الدخول"
+        ) { submitAuth() }, 14)
+
+        root.addFull(text("أو تابع عبر", 14f, Palette.MUTED, false, Gravity.CENTER), 18)
+        root.addFull(softButton("الدخول بحساب قوقل") { providerLogin("google.com") }, 8)
+        root.addFull(softButton("الدخول بحساب فيسبوك") { providerLogin("facebook.com") }, 8)
+        setContentView(scrollOf(root))
+    }
+
+    private fun demoBanner(): View = text(
+        "وضع تجريبي محلي حتى تُحقن إعدادات Firebase الخاصة بالمنصة؛ بياناتك محفوظة على هذا الجهاز فقط.",
+        14f, Palette.ORANGE, true, Gravity.CENTER
+    ).apply {
+        background = rounded(0xFFFFF3E0.toInt(), 12, this@MainActivity)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+
+    private fun providerLogin(providerId: String) {
+        val ready = if (providerId == "google.com") FirebaseConfig.googleReady
+        else FirebaseConfig.facebookReady
+        if (!ready) {
+            AlertDialog.Builder(this)
+                .setTitle("يحتاج إعدادًا أولًا")
+                .setMessage(
+                    if (providerId == "google.com")
+                        "دخول قوقل مهيأ في الكود، ويحتاج تفعيل مزود Google في Firebase Auth وعميل OAuth للويب وبصمة SHA-1 للتطبيق، ثم حقن GOOGLE_WEB_CLIENT_ID في FirebaseConfig. دخول البريد يعمل كاملًا الآن."
+                    else
+                        "دخول فيسبوك مهيأ في الكود، ويحتاج تطبيقًا في Meta for Developers وتفعيل مزود Facebook في Firebase Auth بمعرّفه وسرّه، ثم حقن FACEBOOK_APP_ID في FirebaseConfig. دخول البريد يعمل كاملًا الآن."
+                )
+                .setPositiveButton("فهمت", null)
+                .show()
+            return
+        }
+        toast("إعدادات المزود موجودة؛ يلزم ربط واجهة اختيار الحساب من حزمة OAuth قبل الاستعمال.")
+    }
+
+    private fun submitAuth() {
+        val email = draftEmail.trim()
+        val password = draftPassword
+        if (!email.contains("@") || !email.contains(".")) {
+            toast("أدخل بريدًا إلكترونيًا صحيحًا."); return
+        }
+        if (password.length < 6) {
+            toast("كلمة المرور 6 أحرف على الأقل."); return
+        }
+        if (authMode == "register" && draftName.isBlank()) {
+            toast("أدخل اسمك الكامل."); return
+        }
+        runRepo({
+            if (authMode == "register") repo.signUp(draftName, email, password)
+            else repo.signIn(email, password)
+            if (authMode == "register" && draftReferral.isNotBlank()) {
+                try { repo.applyReferralCode(draftReferral) } catch (e: Exception) { /* يُبلَّغ تاليًا */ }
+            }
+        }, onDone = {
+            draftPassword = ""
+            tab = "discover"
+            loadAll { renderMain() }
+        })
+    }
+
+    // ---------- الهيكل الرئيسي ----------
+
+    private fun renderMain() {
+        val root = column(0)
+        root.setBackgroundColor(Palette.BG)
+        root.addView(header())
+        val content = column(14)
+        when (tab) {
+            "discover" -> renderDiscover(content)
+            "my" -> renderMyAccounts(content)
+            "coins" -> renderCoins(content)
+            "reports" -> renderReports(content)
+            "notifications" -> renderNotifications(content)
+            else -> renderProfile(content)
+        }
+        root.addView(
+            scrollOf(content),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        root.addView(tabBar())
+        setContentView(root)
+    }
+
+    private fun header(): View {
+        val bar = row().apply {
+            setBackgroundColor(Palette.DEEP)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        bar.addWeighted(text("روّج حسابك", 22f, Color.WHITE, true))
+        bar.addView(text("🪙 ${me?.coins ?: 0}", 17f, 0xFFFFD54F.toInt(), true))
+        return bar
+    }
+
+    private fun tabBar(): View {
+        val unread = notifications.count { !it.read }
+        val tabs = listOf(
+            "discover" to "اكتشاف",
+            "my" to "حساباتي",
+            "coins" to "العملات",
+            "reports" to "تقاريري",
+            "notifications" to if (unread > 0) "إشعارات ($unread)" else "إشعارات",
+            "profile" to "حسابي"
+        )
+        val bar = row().apply {
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        tabs.forEach { (id, label) ->
+            val button = softButton(label, if (tab == id) Palette.DEEP else Palette.MUTED) {
+                tab = id
+                editingAccount = null
+                renderMain()
+            }
+            if (tab == id) button.background = rounded(Palette.PALE, 12, this)
+            bar.addWeighted(button)
+        }
+        return bar
+    }
+
+    // ---------- الاكتشاف ----------
+
+    private fun chipRow(options: List<Pair<String, String?>>, selected: String?,
+                        onPick: (String?) -> Unit): View {
+        val row = row()
+        options.forEach { (label, value) ->
+            val chip = softButton(
+                label, if (selected == value) Color.WHITE else Palette.BLUE
+            ) { onPick(value) }
+            if (selected == value) chip.background = rounded(Palette.BLUE, 12, this)
+            chip.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            row.addView(chip)
+        }
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+    }
+
+    private fun renderDiscover(content: LinearLayout) {
+        if (repo.isDemo) content.addFull(demoBanner(), 4)
+        content.addFull(text("اكتشف حسابات جديدة", 22f, Palette.DEEP, true), 8)
+        content.addFull(
+            text("الحسابات المبرزة أولًا ثم الأحدث. زيارتك ومتابعتك باختيارك الحر.",
+                14f, Palette.MUTED), 4
+        )
+        val search = input("ابحث باسم المستخدم أو الفئة أو الوصف…", draftSearch)
+        watch(search) { draftSearch = it }
+        content.addFull(search, 10)
+        content.addFull(primaryButton("بحث") { renderMain() }, 8)
+        content.addFull(chipRow(
+            listOf("الكل" to null) + Platform.values().map { it.label to it.id },
+            filterPlatform
+        ) { filterPlatform = it; renderMain() }, 10)
+        content.addFull(chipRow(
+            listOf("كل الفئات" to null) + Categories.ALL.map { it to it },
+            filterCategory
+        ) { filterCategory = it; renderMain() }, 8)
+
+        val visible = DiscoveryLogic.filter(
+            DiscoveryLogic.sortForDiscovery(accounts),
+            filterPlatform, filterCategory, draftSearch
+        )
+        if (visible.isEmpty()) {
+            content.addFull(
+                text("لا حسابات مطابقة بعد. أضف حسابك من تبويب حساباتي وأبرزه بالعملات.",
+                    15f, Palette.MUTED, false, Gravity.CENTER), 24
+            )
+            return
+        }
+        // شبكة بطاقات صغيرة متجاورة: عمودان يملآن العرض.
+        visible.chunked(2).forEach { pair ->
+            val row = row()
+            pair.forEach { account -> row.addWeighted(accountCard(account)) }
+            if (pair.size == 1) row.addWeighted(space(1))
+            content.addFull(row, 10)
+        }
+    }
+
+    private fun platformColor(platform: Platform): Int = when (platform) {
+        Platform.TIKTOK -> 0xFF111111.toInt()
+        Platform.INSTAGRAM -> 0xFFC13584.toInt()
+        Platform.FACEBOOK -> 0xFF1877F2.toInt()
+    }
+
+    private fun accountCard(account: SocialAccount): View {
+        val platform = Platform.fromId(account.platform)
+        val card = card()
+        card.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(6); bottomMargin = dp(10) }
+        val badge = text(
+            "${platform.badge} ${platform.label}", 14f, Color.WHITE, true, Gravity.CENTER
+        ).apply {
+            background = rounded(platformColor(platform), 10, this@MainActivity)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        card.addFull(badge)
+        if (account.isBoosted()) {
+            card.addFull(text("⭐ ${boostRemainingText(account)}", 13f, Palette.ORANGE, true), 6)
+        }
+        card.addFull(text("@${account.username}", 17f, Palette.INK, true), 8)
+        if (account.displayName.isNotBlank()) {
+            card.addFull(text(account.displayName, 14f, Palette.MUTED), 2)
+        }
+        card.addFull(text("الفئة: ${account.category}", 13f, Palette.BLUE), 4)
+        if (account.description.isNotBlank()) {
+            card.addFull(text(account.description, 13f, Palette.MUTED), 4)
+        }
+        card.addFull(
+            text("👁 ${account.visits} زيارة • 🔗 ${account.clicks} ضغطة",
+                13f, Palette.MUTED), 6
+        )
+        card.addFull(primaryButton("زيارة الحساب") { visitAccount(account, click = true) }, 8)
+        val actions = row()
+        actions.addWeighted(softButton("التفاصيل") { showAccountDetails(account) })
+        if (account.ownerId != repo.uid) {
+            actions.addWeighted(softButton("إبلاغ", Palette.RED) { reportDialog(account) })
+        }
+        card.addFull(actions, 6)
+        return card
+    }
+
+    private fun visitAccount(account: SocialAccount, click: Boolean) {
+        executor.execute {
+            try {
+                if (click) repo.recordClick(account) else repo.recordVisit(account)
+            } catch (e: Exception) { /* العداد لا يمنع الزيارة */ }
+        }
+        openUrl(account.url.ifBlank {
+            UsernameRules.profileUrl(Platform.fromId(account.platform), account.username)
+        })
+    }
+
+    private fun showAccountDetails(account: SocialAccount) {
+        executor.execute {
+            try { repo.recordVisit(account) } catch (e: Exception) { /* تجاهل */ }
+        }
+        val platform = Platform.fromId(account.platform)
+        AlertDialog.Builder(this)
+            .setTitle("@${account.username}")
+            .setMessage(
+                "المنصة: ${platform.label}\n" +
+                    "الاسم: ${account.displayName.ifBlank { "—" }}\n" +
+                    "الفئة: ${account.category}\n" +
+                    "الوصف: ${account.description.ifBlank { "—" }}\n" +
+                    "صاحب الحساب: ${account.ownerName.ifBlank { "—" }}\n" +
+                    "الزيارات: ${account.visits} • الضغطات: ${account.clicks}\n" +
+                    boostRemainingText(account)
+            )
+            .setPositiveButton("زيارة الحساب") { _, _ -> visitAccount(account, click = true) }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun reportDialog(account: SocialAccount) {
+        val reasons = arrayOf("محتوى مسيء", "حساب وهمي أو انتحال", "روابط ضارة", "إزعاج متكرر", "سبب آخر")
+        AlertDialog.Builder(this)
+            .setTitle("الإبلاغ عن @${account.username}")
+            .setItems(reasons) { _, which ->
+                runRepo({ repo.reportAccount(account, reasons[which]) }, onDone = {
+                    toast("وصل بلاغك، شكرًا لحماية المنصة.")
+                    loadAll { renderMain() }
+                })
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    // ---------- حساباتي وإضافة حساب ----------
+
+    private fun renderMyAccounts(content: LinearLayout) {
+        if (editingAccount != null || formUsername == "__new__") {
+            renderAccountForm(content)
+            return
+        }
+        content.addFull(text("حساباتي", 22f, Palette.DEEP, true), 8)
+        content.addFull(
+            text("أضف حساباتك وأبرزها بالعملات لتظهر أولًا في الاكتشاف.",
+                14f, Palette.MUTED), 4
+        )
+        content.addFull(primaryButton("＋ إضافة حساب") {
+            editingAccount = SocialAccount()
+            formPlatform = Platform.TIKTOK
+            formUsername = ""; formDisplayName = ""
+            formCategory = Categories.ALL.first()
+            formDescription = ""; formPublished = true
+            renderMain()
+        }, 12)
+        val mine = accounts.filter { it.ownerId == repo.uid }
+            .sortedByDescending { it.createdAt }
+        if (mine.isEmpty()) {
+            content.addFull(
+                text("لم تضف حسابًا بعد. أضف أول حساب واحصل على زيارات من الاكتشاف.",
+                    15f, Palette.MUTED, false, Gravity.CENTER), 24
+            )
+            return
+        }
+        mine.forEach { account -> content.addFull(myAccountCard(account), 10) }
+    }
+
+    private fun myAccountCard(account: SocialAccount): View {
+        val platform = Platform.fromId(account.platform)
+        val card = card()
+        card.addFull(text(
+            "${platform.badge} @${account.username} • ${platform.label}",
+            17f, Palette.INK, true
+        ))
+        card.addFull(text(
+            "الفئة: ${account.category} • 👁 ${account.visits} • 🔗 ${account.clicks}",
+            14f, Palette.MUTED), 4
+        )
+        card.addFull(text(
+            if (account.banned) "⛔ محظور من الإدارة" else boostRemainingText(account),
+            14f, if (account.isBoosted()) Palette.ORANGE else Palette.MUTED, true
+        ), 4)
+        val actions = row()
+        actions.addWeighted(softButton("تعديل") {
+            editingAccount = account
+            formPlatform = platform
+            formUsername = account.username
+            formDisplayName = account.displayName
+            formCategory = account.category
+            formDescription = account.description
+            formPublished = account.published
+            renderMain()
+        })
+        actions.addWeighted(softButton("زيارة") { visitAccount(account, click = false) })
+        actions.addWeighted(softButton("حذف", Palette.RED) {
+            AlertDialog.Builder(this)
+                .setTitle("حذف @${account.username}؟")
+                .setMessage("سيختفي الحساب من المنصة نهائيًا.")
+                .setPositiveButton("حذف") { _, _ ->
+                    runRepo({ repo.deleteAccount(account.id) }, onDone = {
+                        toast("حُذف الحساب.")
+                        loadAll { renderMain() }
+                    })
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+        })
+        card.addFull(actions, 10)
+        card.addFull(text("إبراز بالعملات (رصيدك ${me?.coins ?: 0}):", 14f, Palette.DEEP, true), 12)
+        val packages = row()
+        CoinRules.PACKAGES.forEach { pkg ->
+            packages.addWeighted(softButton("${pkg.label}\n${pkg.coins} 🪙") {
+                confirmBoost(account, pkg)
+            })
+        }
+        card.addFull(packages, 6)
+        return card
+    }
+
+    private fun confirmBoost(account: SocialAccount, pkg: com.waqas.socialboost.data.BoostPackage) {
+        AlertDialog.Builder(this)
+            .setTitle("إبراز @${account.username}")
+            .setMessage(
+                "تُخصم ${pkg.coins} عملة من رصيدك (${me?.coins ?: 0}) ويظهر حسابك أولًا في الاكتشاف لمدة ${pkg.label}."
+            )
+            .setPositiveButton("إبراز الآن") { _, _ ->
+                runRepo({ repo.spendOnBoost(account, pkg) }, onDone = {
+                    toast("بدأ إبراز حسابك لمدة ${pkg.label}.")
+                    loadAll { renderMain() }
+                })
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun spinnerOf(options: List<String>, selected: String,
+                          onPick: (String) -> Unit): Spinner {
+        val spinner = Spinner(this)
+        spinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, options
+        )
+        spinner.setSelection(options.indexOf(selected).coerceAtLeast(0))
+        spinner.onItemSelectedListener = object :
+            android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?, view: View?, pos: Int, id: Long
+            ) { onPick(options[pos]) }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+        spinner.background = rounded(Color.WHITE, 12, this)
+        spinner.setPadding(dp(12), dp(10), dp(12), dp(10))
+        return spinner
+    }
+
+    private fun renderAccountForm(content: LinearLayout) {
+        val editing = editingAccount ?: SocialAccount()
+        content.addFull(
+            text(if (editing.id.isBlank()) "إضافة حساب" else "تعديل الحساب",
+                22f, Palette.DEEP, true), 8
+        )
+        content.addFull(text("نوع الحساب", 15f, Palette.INK, true), 12)
+        content.addFull(spinnerOf(
+            Platform.values().map { it.label }, formPlatform.label
+        ) { label ->
+            formPlatform = Platform.values().first { it.label == label }
+        }, 6)
+        content.addFull(text("اسم المستخدم", 15f, Palette.INK, true), 12)
+        val usernameInput = input("مثال: waqas", formUsername)
+        watch(usernameInput) { formUsername = it }
+        content.addFull(usernameInput, 6)
+        content.addFull(text("الاسم الظاهر (اختياري)", 15f, Palette.INK, true), 12)
+        val displayInput = input("اسمك أو اسم قناتك", formDisplayName)
+        watch(displayInput) { formDisplayName = it }
+        content.addFull(displayInput, 6)
+        content.addFull(text("فئة المحتوى", 15f, Palette.INK, true), 12)
+        content.addFull(spinnerOf(Categories.ALL, formCategory) { formCategory = it }, 6)
+        content.addFull(text("وصف قصير", 15f, Palette.INK, true), 12)
+        val descInput = input("ماذا تنشر؟ سطر واحد يجذب الزائر", formDescription, multiline = true)
+        watch(descInput) { formDescription = it }
+        content.addFull(descInput, 6)
+        val publishedBox = CheckBox(this).apply {
+            text = "منشور في الاكتشاف"
+            isChecked = formPublished
+            textSize = 15f
+            setOnCheckedChangeListener { _, checked -> formPublished = checked }
+        }
+        content.addFull(publishedBox, 10)
+        content.addFull(primaryButton("حفظ الحساب") { saveAccountForm(editing) }, 14)
+        content.addFull(softButton("رجوع") {
+            editingAccount = null
+            renderMain()
+        }, 8)
+    }
+
+    private fun saveAccountForm(editing: SocialAccount) {
+        val username = UsernameRules.clean(formUsername)
+        if (!UsernameRules.isValid(formPlatform, username)) {
+            toast(UsernameRules.errorMessage(formPlatform))
+            return
+        }
+        val account = editing.copy(
+            platform = formPlatform.id,
+            username = username,
+            displayName = formDisplayName.trim(),
+            category = formCategory,
+            description = formDescription.trim().take(160),
+            url = UsernameRules.profileUrl(formPlatform, username),
+            published = formPublished
+        )
+        runRepo({ repo.saveAccount(account) }, onDone = {
+            editingAccount = null
+            toast("حُفظ الحساب @${account.username}.")
+            loadAll { renderMain() }
+        })
+    }
+
+    // ---------- العملات ----------
+
+    private fun renderCoins(content: LinearLayout) {
+        val user = me
+        content.addFull(text("عملاتي", 22f, Palette.DEEP, true), 8)
+        val balanceCard = card()
+        balanceCard.addFull(text("رصيدك الحالي", 15f, Palette.MUTED, false, Gravity.CENTER))
+        balanceCard.addFull(text("🪙 ${user?.coins ?: 0}", 36f, Palette.DEEP, true, Gravity.CENTER), 4)
+        balanceCard.addFull(
+            text("العملات للإبراز داخل المنصة فقط، ولا تُشترى بها متابعات.",
+                13f, Palette.MUTED, false, Gravity.CENTER), 4
+        )
+        content.addFull(balanceCard, 12)
+
+        content.addFull(text("اكسب عملات داخل التطبيق", 18f, Palette.DEEP, true), 14)
+        val dailyAvailable = user != null &&
+            CoinRules.dailyClaimAvailable(user.lastDailyClaimAt, System.currentTimeMillis())
+        content.addFull(primaryButton(
+            if (dailyAvailable) "تسجيل يومي: +${CoinRules.DAILY_COINS} عملة"
+            else "أخذت عملات اليوم، عد غدًا"
+        ) {
+            if (!dailyAvailable) { toast("عد غدًا لعملات جديدة."); return@primaryButton }
+            runRepo({
+                repo.grantCoins(
+                    CoinRules.DAILY_COINS, "daily", "عملات التسجيل اليومي",
+                    mapOf("lastDailyClaimAt" to System.currentTimeMillis())
+                )
+            }, onDone = {
+                toast("أضيفت ${CoinRules.DAILY_COINS} عملة إلى رصيدك.")
+                loadAll { renderMain() }
+            })
+        }, 10)
+        if (user != null && !user.profileRewardClaimed) {
+            content.addFull(softButton("أكمل ملفك الشخصي: +${CoinRules.PROFILE_COMPLETE_COINS} عملة") {
+                tab = "profile"; renderMain()
+            }, 8)
+        }
+
+        content.addFull(text("ادعُ أصدقاءك إلى التطبيق", 18f, Palette.DEEP, true), 18)
+        content.addFull(
+            text("كود دعوتك: ${user?.referralCode ?: "—"} — تحصل أنت وصديقك على ${CoinRules.REFERRAL_COINS} عملة عند انضمامه بالكود.",
+                14f, Palette.MUTED), 6
+        )
+        val inviteActions = row()
+        inviteActions.addWeighted(softButton("نسخ الكود") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("referral", user?.referralCode ?: ""))
+            toast("نُسخ كود الدعوة.")
+        })
+        inviteActions.addWeighted(softButton("مشاركة الدعوة") {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "انضم إلى منصة روّج حسابك لاكتشاف حسابات اجتماعية وإبراز حسابك. كود دعوتي: ${user?.referralCode ?: ""}"
+                )
+            }
+            startActivity(Intent.createChooser(share, "مشاركة الدعوة"))
+        })
+        inviteActions.addWeighted(softButton("استلام مكافآت الدعوة") {
+            runRepo({ repo.claimReferralRewards() }, onDone = { count ->
+                toast(if (count > 0) "استلمت مكافأة $count دعوة." else "لا مكافآت دعوة بانتظارك.")
+                loadAll { renderMain() }
+            })
+        })
+        content.addFull(inviteActions, 8)
+        if (user != null && user.invitedBy.isBlank()) {
+            val codeInput = input("كود دعوة صديقك", draftReferral)
+            watch(codeInput) { draftReferral = it }
+            content.addFull(codeInput, 10)
+            content.addFull(softButton("تطبيق كود الدعوة") {
+                if (draftReferral.isBlank()) { toast("أدخل كود الدعوة."); return@softButton }
+                runRepo({ repo.applyReferralCode(draftReferral) }, onDone = {
+                    draftReferral = ""
+                    toast("طُبق الكود وأضيفت مكافأتك.")
+                    loadAll { renderMain() }
+                })
+            }, 8)
+        }
+
+        content.addFull(text("باقات الإبراز", 18f, Palette.DEEP, true), 18)
+        CoinRules.PACKAGES.forEach { pkg ->
+            content.addFull(
+                text("⭐ ${pkg.label}: ${pkg.coins} عملة — ظهور أولًا في الاكتشاف",
+                    15f, Palette.INK), 6
+            )
+        }
+        content.addFull(softButton("إبراز حساب من حساباتي") {
+            tab = "my"; renderMain()
+        }, 10)
+
+        content.addFull(text("سجل المعاملات", 18f, Palette.DEEP, true), 18)
+        if (transactions.isEmpty()) {
+            content.addFull(text("لا معاملات بعد.", 14f, Palette.MUTED), 8)
+        }
+        transactions.take(50).forEach { tx ->
+            val card = card()
+            card.addFull(text(
+                "${if (tx.amount >= 0) "＋" else "－"} ${kotlin.math.abs(tx.amount)} 🪙",
+                16f, if (tx.amount >= 0) Palette.GREEN else Palette.RED, true
+            ))
+            card.addFull(text(tx.note, 14f, Palette.INK), 2)
+            card.addFull(text(fmtDate(tx.createdAt), 12f, Palette.MUTED), 2)
+            content.addFull(card, 8)
+        }
+    }
+
+    // ---------- التقارير ----------
+
+    private fun renderReports(content: LinearLayout) {
+        content.addFull(text("تقاريري", 22f, Palette.DEEP, true), 8)
+        val toggle = row()
+        toggle.addWeighted(softButton("اليوم") { reportMonthly = false; renderMain() })
+        toggle.addWeighted(softButton("هذا الشهر") { reportMonthly = true; renderMain() })
+        content.addFull(toggle, 10)
+        val report = ReportLogic.report(
+            events, transactions, System.currentTimeMillis(), reportMonthly
+        )
+        val summary = card()
+        summary.addFull(text(
+            if (reportMonthly) "ملخص هذا الشهر" else "ملخص اليوم",
+            17f, Palette.DEEP, true
+        ))
+        summary.addFull(text("👁 زيارات حساباتك: ${report.visits}", 15f, Palette.INK), 6)
+        summary.addFull(text("🔗 ضغطات زيارة الحساب: ${report.clicks}", 15f, Palette.INK), 4)
+        summary.addFull(text("⭐ مرات الإبراز: ${report.boosts}", 15f, Palette.INK), 4)
+        summary.addFull(text("🪙 عملات مصروفة: ${report.coinsSpent}", 15f, Palette.INK), 4)
+        summary.addFull(text("🪙 عملات مكتسبة: ${report.coinsEarned}", 15f, Palette.INK), 4)
+        content.addFull(summary, 12)
+
+        content.addFull(text("أداء كل حساب", 18f, Palette.DEEP, true), 14)
+        val mine = accounts.filter { it.ownerId == repo.uid }
+        if (mine.isEmpty()) {
+            content.addFull(text("أضف حسابًا لترى أداءه هنا.", 14f, Palette.MUTED), 8)
+        }
+        mine.forEach { account ->
+            val card = card()
+            card.addFull(text(
+                "${Platform.fromId(account.platform).badge} @${account.username}",
+                16f, Palette.INK, true
+            ))
+            card.addFull(text(
+                "إجمالي الزيارات ${account.visits} • إجمالي الضغطات ${account.clicks}",
+                14f, Palette.MUTED), 4
+            )
+            card.addFull(text(boostRemainingText(account), 14f, Palette.ORANGE, true), 4)
+            if (account.boostUntil > 0) {
+                card.addFull(text(
+                    "الإبراز حتى ${fmtDate(account.boostUntil)}", 13f, Palette.MUTED), 2
+                )
+            }
+            content.addFull(card, 8)
+        }
+    }
+
+    // ---------- الإشعارات ----------
+
+    private fun renderNotifications(content: LinearLayout) {
+        content.addFull(text("إشعاراتي", 22f, Palette.DEEP, true), 8)
+        if (notifications.isEmpty()) {
+            content.addFull(
+                text("لا إشعارات بعد. تصلك هنا أخبار عملاتك وانتهاء إبراز حساباتك.",
+                    14f, Palette.MUTED, false, Gravity.CENTER), 24
+            )
+            return
+        }
+        notifications.forEach { notification ->
+            val card = card()
+            card.addFull(text(
+                (if (notification.read) "" else "🔴 ") + notification.title,
+                16f, Palette.INK, true
+            ))
+            card.addFull(text(notification.body, 14f, Palette.MUTED), 4)
+            card.addFull(text(fmtDate(notification.createdAt), 12f, Palette.MUTED), 4)
+            if (!notification.read) {
+                card.addFull(softButton("تعليم كمقروء") {
+                    runRepo({ repo.markNotificationRead(notification.id) }, onDone = {
+                        loadAll { renderMain() }
+                    })
+                }, 8)
+            }
+            content.addFull(card, 8)
+        }
+    }
+
+    // ---------- الملف الشخصي والإدارة ----------
+
+    private fun renderProfile(content: LinearLayout) {
+        val user = me
+        content.addFull(text("حسابي", 22f, Palette.DEEP, true), 8)
+        if (repo.isDemo) content.addFull(demoBanner(), 8)
+        val photoView = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(110), dp(110)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(Palette.PALE, 55, this@MainActivity)
+            val bitmap = decodePhoto(draftPhoto.ifBlank { user?.photo ?: "" })
+            if (bitmap != null) setImageBitmap(bitmap)
+            else setImageResource(R.drawable.ic_launcher)
+            setOnClickListener { pickPhoto() }
+        }
+        content.addFull(photoView, 12)
+        content.addFull(softButton("تغيير صورة البروفايل") { pickPhoto() }, 8)
+        content.addFull(text("الاسم الكامل", 15f, Palette.INK, true), 14)
+        val nameInput = input("اسمك الكامل", draftProfileName)
+        watch(nameInput) { draftProfileName = it }
+        content.addFull(nameInput, 6)
+        content.addFull(text("البريد: ${user?.email ?: repo.email}", 14f, Palette.MUTED), 10)
+        content.addFull(text("رصيدك: 🪙 ${user?.coins ?: 0} • كود دعوتك: ${user?.referralCode ?: "—"}",
+            14f, Palette.MUTED), 4)
+        content.addFull(primaryButton("حفظ الملف الشخصي") {
+            if (draftProfileName.isBlank()) { toast("أدخل اسمك."); return@primaryButton }
+            runRepo({ repo.saveProfile(draftProfileName, draftPhoto) }, onDone = {
+                toast("حُفظ ملفك الشخصي.")
+                loadAll { renderMain() }
+            })
+        }, 14)
+
+        if (user?.isAdmin == true) renderAdmin(content)
+
+        content.addFull(softButton("تسجيل الخروج", Palette.RED) {
+            repo.signOut()
+            me = null; accounts = emptyList(); transactions = emptyList()
+            events = emptyList(); notifications = emptyList(); reports = emptyList()
+            draftPassword = ""
+            renderAuth()
+        }, 20)
+    }
+
+    private fun renderAdmin(content: LinearLayout) {
+        content.addFull(text("إدارة المنصة", 20f, Palette.DEEP, true), 22)
+        content.addFull(
+            text("بلاغات مفتوحة: ${reports.count { it.status == "open" }}",
+                15f, Palette.MUTED), 6
+        )
+        reports.filter { it.status == "open" }.forEach { report ->
+            val account = accounts.firstOrNull { it.id == report.accountId }
+            val card = card()
+            card.addFull(text(
+                "بلاغ عن @${account?.username ?: report.accountId}",
+                16f, Palette.INK, true
+            ))
+            card.addFull(text("السبب: ${report.reason} • ${fmtDate(report.createdAt)}",
+                14f, Palette.MUTED), 4)
+            val actions = row()
+            if (account != null) {
+                actions.addWeighted(softButton(
+                    if (account.banned) "رفع الحظر" else "حظر الحساب",
+                    Palette.RED
+                ) {
+                    runRepo({
+                        repo.setAccountBanned(account.id, !account.banned)
+                        repo.setReportStatus(report.id, "closed")
+                    }, onDone = {
+                        toast(if (account.banned) "رُفع الحظر." else "حُظر الحساب المسيء.")
+                        loadAll { renderMain() }
+                    })
+                })
+            }
+            actions.addWeighted(softButton("إغلاق البلاغ") {
+                runRepo({ repo.setReportStatus(report.id, "closed") }, onDone = {
+                    loadAll { renderMain() }
+                })
+            })
+            card.addFull(actions, 8)
+            content.addFull(card, 8)
+        }
+        content.addFull(text("كل الحسابات", 17f, Palette.DEEP, true), 14)
+        accounts.sortedByDescending { it.reportCount }.take(30).forEach { account ->
+            val card = card()
+            card.addFull(text(
+                "${Platform.fromId(account.platform).badge} @${account.username}" +
+                    if (account.banned) " ⛔" else "",
+                15f, Palette.INK, true
+            ))
+            card.addFull(text(
+                "بلاغات: ${account.reportCount} • زيارات ${account.visits} • ضغطات ${account.clicks}",
+                13f, Palette.MUTED), 4
+            )
+            card.addFull(softButton(
+                if (account.banned) "رفع الحظر" else "حظر", Palette.RED
+            ) {
+                runRepo({ repo.setAccountBanned(account.id, !account.banned) }, onDone = {
+                    loadAll { renderMain() }
+                })
+            }, 8)
+            content.addFull(card, 8)
+        }
+    }
+
+    // ---------- صورة البروفايل ----------
+
+    private fun pickPhoto() {
+        val intent = Intent(Intent.ACTION_PICK).apply { type = "image/*" }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_PHOTO)
+        } catch (e: Exception) {
+            toast("تعذر فتح المعرض على هذا الهاتف.")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PHOTO || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        executor.execute {
+            try {
+                val bitmap = contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it)
+                } ?: throw Exception("no image")
+                val scaled = scaleBitmap(bitmap, 400)
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                runOnUiThread {
+                    draftPhoto = "data:image/jpeg;base64,$base64"
+                    toast("اختيرت الصورة، اضغط حفظ الملف الشخصي.")
+                    renderMain()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("تعذر قراءة الصورة المختارة.") }
+            }
+        }
+    }
+
+    private fun scaleBitmap(bitmap: Bitmap, maxSide: Int): Bitmap {
+        val longest = maxOf(bitmap.width, bitmap.height)
+        if (longest <= maxSide) return bitmap
+        val ratio = maxSide.toFloat() / longest
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * ratio).toInt().coerceAtLeast(1),
+            (bitmap.height * ratio).toInt().coerceAtLeast(1),
+            true
+        )
+    }
+
+    private fun decodePhoto(dataUri: String): Bitmap? {
+        if (!dataUri.startsWith("data:image")) return null
+        return try {
+            val bytes = Base64.decode(dataUri.substringAfter(","), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    companion object {
+        private const val REQUEST_PHOTO = 4101
+    }
+}

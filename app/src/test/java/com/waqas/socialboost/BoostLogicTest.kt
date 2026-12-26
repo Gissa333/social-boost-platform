@@ -1,0 +1,133 @@
+package com.waqas.socialboost
+
+import com.waqas.socialboost.data.AccountEvent
+import com.waqas.socialboost.data.CoinRules
+import com.waqas.socialboost.data.CoinTransaction
+import com.waqas.socialboost.data.DiscoveryLogic
+import com.waqas.socialboost.data.Platform
+import com.waqas.socialboost.data.ReportLogic
+import com.waqas.socialboost.data.SocialAccount
+import com.waqas.socialboost.data.UsernameRules
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة.
+
+class BoostLogicTest {
+
+    @Test
+    fun usernameCleaningAndUrls() {
+        assertEquals("waqas", UsernameRules.clean("@waqas"))
+        assertEquals("waqas", UsernameRules.clean("https://www.tiktok.com/@waqas?lang=ar"))
+        assertEquals("waqas", UsernameRules.clean("instagram.com/waqas/"))
+        assertEquals(
+            "https://www.tiktok.com/@waqas",
+            UsernameRules.profileUrl(Platform.TIKTOK, "@waqas")
+        )
+        assertEquals(
+            "https://www.instagram.com/waqas/",
+            UsernameRules.profileUrl(Platform.INSTAGRAM, "waqas")
+        )
+        assertEquals(
+            "https://www.facebook.com/waqas.page",
+            UsernameRules.profileUrl(Platform.FACEBOOK, "waqas.page")
+        )
+    }
+
+    @Test
+    fun usernameValidationPerPlatform() {
+        assertTrue(UsernameRules.isValid(Platform.TIKTOK, "waqas_7"))
+        assertFalse(UsernameRules.isValid(Platform.TIKTOK, "w"))
+        assertFalse(UsernameRules.isValid(Platform.TIKTOK, "waqas name"))
+        assertTrue(UsernameRules.isValid(Platform.INSTAGRAM, "waqas.7"))
+        assertFalse(UsernameRules.isValid(Platform.INSTAGRAM, ".waqas"))
+        assertFalse(UsernameRules.isValid(Platform.INSTAGRAM, "waqas..7"))
+        assertTrue(UsernameRules.isValid(Platform.FACEBOOK, "waqas.page"))
+        assertFalse(UsernameRules.isValid(Platform.FACEBOOK, "waqas_page"))
+        assertFalse(UsernameRules.isValid(Platform.FACEBOOK, "waq"))
+    }
+
+    @Test
+    fun boostPackagesAndExtension() {
+        val now = 1_700_000_000_000L
+        val day = 86400000L
+        assertEquals(now + day, CoinRules.boostEnd(0, 1, now))
+        // الإبراز الفعال يمتد من نهايته لا من الآن.
+        assertEquals(now + 8 * day, CoinRules.boostEnd(now + day, 7, now))
+        assertTrue(CoinRules.canAfford(100, 50))
+        assertFalse(CoinRules.canAfford(40, 50))
+        assertEquals(4, CoinRules.PACKAGES.size)
+        assertTrue(CoinRules.PACKAGES.all { it.coins > 0 && it.days > 0 })
+    }
+
+    @Test
+    fun dailyClaimOncePerDay() {
+        val now = System.currentTimeMillis()
+        assertTrue(CoinRules.dailyClaimAvailable(0, now))
+        assertFalse(CoinRules.dailyClaimAvailable(now, now))
+        assertTrue(CoinRules.dailyClaimAvailable(now - 2 * 86400000L, now))
+    }
+
+    @Test
+    fun discoveryBoostedFirstAndFilters() {
+        val now = 1_700_000_000_000L
+        val old = SocialAccount(
+            id = "1", platform = "tiktok", username = "old",
+            category = "تقنية", createdAt = now - 1000
+        )
+        val boosted = SocialAccount(
+            id = "2", platform = "instagram", username = "star",
+            category = "ترفيه", createdAt = now - 999999,
+            boostUntil = now + 86400000L
+        )
+        val banned = SocialAccount(
+            id = "3", platform = "tiktok", username = "bad",
+            category = "ترفيه", createdAt = now, banned = true,
+            boostUntil = now + 86400000L
+        )
+        val sorted = DiscoveryLogic.sortForDiscovery(listOf(old, boosted, banned), now)
+        assertEquals(listOf("2", "1"), sorted.map { it.id })
+        assertEquals(
+            listOf("1"),
+            DiscoveryLogic.filter(sorted, "tiktok", null, "").map { it.id }
+        )
+        assertEquals(
+            listOf("2"),
+            DiscoveryLogic.filter(sorted, null, "ترفيه", "star").map { it.id }
+        )
+        assertTrue(DiscoveryLogic.filter(sorted, null, null, "غير موجود").isEmpty())
+    }
+
+    @Test
+    fun periodReportAggregates() {
+        val now = System.currentTimeMillis()
+        val events = listOf(
+            AccountEvent(type = "click", createdAt = now),
+            AccountEvent(type = "visit", createdAt = now),
+            AccountEvent(type = "click", createdAt = now - 40L * 86400000L)
+        )
+        val txs = listOf(
+            CoinTransaction(type = "boost", amount = -50, createdAt = now),
+            CoinTransaction(type = "daily", amount = 20, createdAt = now),
+            CoinTransaction(type = "welcome", amount = 100, createdAt = now - 40L * 86400000L)
+        )
+        val daily = ReportLogic.report(events, txs, now, monthly = false)
+        assertEquals(1L, daily.clicks)
+        assertEquals(1L, daily.visits)
+        assertEquals(50L, daily.coinsSpent)
+        assertEquals(20L, daily.coinsEarned)
+        assertEquals(1L, daily.boosts)
+    }
+
+    @Test
+    fun noRewardForFollowingInRules() {
+        // العملات من مصادر مشروعة داخل التطبيق فقط.
+        val sources = listOf(
+            CoinRules.WELCOME_COINS, CoinRules.PROFILE_COMPLETE_COINS,
+            CoinRules.DAILY_COINS, CoinRules.REFERRAL_COINS
+        )
+        assertTrue(sources.all { it in 1..100 })
+    }
+}

@@ -1,0 +1,200 @@
+rules_version = '2';
+
+// قواعد أمان منصة «روّج حسابك» لترويج واكتشاف الحسابات الاجتماعية.
+// © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة.
+//
+// النموذج:
+// - boost_users/{uid}: ملف المستخدم وعملاته الداخلية.
+// - boost_accounts/{id}: حساب اجتماعي منشور للاكتشاف وإبرازه.
+// - boost_transactions/{id}: سجل عملات المستخدم.
+// - boost_events/{id}: زيارات وضغطات حسابات صاحبها للتقارير.
+// - boost_notifications/{id}: إشعارات داخل التطبيق لصاحبها.
+// - boost_reports/{id}: بلاغات عن حسابات مسيئة.
+// - boost_referral_codes/{code}: ربط كود دعوة بصاحبه.
+// - boost_referral_claims/{id}: مطالبات مكافأة الدعوة.
+//
+// العملات للإبراز داخل المنصة فقط؛ لا مكافأة مقابل متابعة
+// حساب خارجي ولا قراءة لحالة متابعة. زيادة العملات من العميل
+// محدودة بسقف لكل عملية، وللحماية الكاملة من التلاعب يُنصح
+// لاحقًا بنقل منح العملات إلى Cloud Functions.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/boost_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/boost_users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function userFields() {
+      return ['uid', 'name', 'email', 'photo', 'coins', 'role',
+        'banned', 'profileComplete', 'profileRewardClaimed',
+        'lastDailyClaimAt', 'referralCode', 'invitedBy',
+        'createdAt', 'updatedAt'];
+    }
+
+    function accountFields() {
+      return ['ownerId', 'ownerName', 'ownerPhoto', 'platform',
+        'username', 'displayName', 'category', 'description', 'url',
+        'clicks', 'visits', 'boostStartedAt', 'boostUntil',
+        'published', 'banned', 'reportCount', 'createdAt', 'updatedAt'];
+    }
+
+    match /boost_users/{userId} {
+      allow get: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.keys().hasOnly(userFields())
+        && request.resource.data.coins == 100
+        && request.resource.data.role == 'user'
+        && request.resource.data.banned == false;
+      // المستخدم يعدل ملفه وعملاته بحدود: لا رصيد سالب،
+      // ولا زيادة تتجاوز 90 عملة في عملية واحدة (أكبر مكافأة
+      // مشروعة مجمعة)، ولا ترقية دور ولا رفع حظر عن نفسه.
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && resource.data.banned == false
+        && request.resource.data.keys().hasOnly(userFields())
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.banned == resource.data.banned
+        && request.resource.data.referralCode == resource.data.referralCode
+        && request.resource.data.coins is int
+        && request.resource.data.coins >= 0
+        && request.resource.data.coins <= resource.data.coins + 90
+        && (!('photo' in request.resource.data)
+          || request.resource.data.photo.size() <= 200000);
+      allow delete: if isAdmin();
+    }
+
+    match /boost_accounts/{accountId} {
+      // الحسابات المنشورة غير المحظورة مقروءة للمستخدمين المسجلين
+      // لعرضها في الاكتشاف؛ صاحبها والأدمن يريان الكل.
+      allow get, list: if signedIn()
+        && ((resource.data.published == true && resource.data.banned == false)
+          || resource.data.ownerId == request.auth.uid
+          || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(accountFields())
+        && request.resource.data.platform in ['tiktok', 'instagram', 'facebook']
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 1
+        && request.resource.data.username.size() <= 50
+        && request.resource.data.clicks == 0
+        && request.resource.data.visits == 0
+        && request.resource.data.banned == false
+        && request.resource.data.boostUntil <= request.time.toMillis() + 31 * 86400000;
+      allow update: if
+        // صاحب الحساب: تعديل وإبراز، دون رفع حظر أو تضخيم عدادات.
+        (signedIn()
+          && resource.data.ownerId == request.auth.uid
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.keys().hasOnly(accountFields())
+          && request.resource.data.banned == resource.data.banned
+          && request.resource.data.clicks == resource.data.clicks
+          && request.resource.data.visits == resource.data.visits
+          && request.resource.data.boostUntil <= request.time.toMillis() + 61 * 86400000)
+        // زائر مسجل: زيادة عداد زيارة أو ضغطة بواحد فقط.
+        || (signedIn()
+          && resource.data.ownerId != request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['clicks', 'visits', 'reportCount', 'updatedAt'])
+          && request.resource.data.clicks <= resource.data.clicks + 1
+          && request.resource.data.visits <= resource.data.visits + 1
+          && request.resource.data.reportCount <= resource.data.reportCount + 1)
+        // الأدمن: حظر ورفع حظر.
+        || isAdmin();
+      allow delete: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /boost_transactions/{txId} {
+      allow get, list: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'type', 'amount', 'note', 'accountId', 'createdAt'])
+        && request.resource.data.amount is int
+        && request.resource.data.amount >= -800
+        && request.resource.data.amount <= 100;
+      allow update, delete: if isAdmin();
+    }
+
+    match /boost_events/{eventId} {
+      allow get, list: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.visitorId == request.auth.uid
+        && request.resource.data.ownerId != request.auth.uid
+        && request.resource.data.type in ['click', 'visit']
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'accountId', 'type', 'visitorId', 'createdAt']);
+      allow update, delete: if isAdmin();
+    }
+
+    match /boost_notifications/{notificationId} {
+      allow get, list: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'title', 'body', 'read', 'createdAt']);
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /boost_reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.keys().hasOnly(
+          ['reporterId', 'accountId', 'reason', 'status', 'createdAt']);
+      allow update, delete: if isAdmin();
+    }
+
+    match /boost_referral_codes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt']);
+      allow update, delete: if isAdmin();
+    }
+
+    match /boost_referral_claims/{claimId} {
+      allow get, list: if signedIn()
+        && (resource.data.inviterUid == request.auth.uid
+          || resource.data.inviteeUid == request.auth.uid
+          || isAdmin());
+      allow create: if signedIn()
+        && request.resource.data.inviteeUid == request.auth.uid
+        && request.resource.data.inviterUid != request.auth.uid
+        && request.resource.data.claimed == false
+        && request.resource.data.keys().hasOnly(
+          ['inviterUid', 'inviteeUid', 'claimed', 'createdAt']);
+      allow update: if signedIn()
+        && resource.data.inviterUid == request.auth.uid
+        && resource.data.claimed == false
+        && request.resource.data.claimed == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['claimed']);
+      allow delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
