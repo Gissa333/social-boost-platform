@@ -78,7 +78,6 @@ service cloud.firestore {
         // الأدمن وحده يشحن هدية عملات لأي مستخدم من تطبيق الشحن:
         // زيادة الرصيد فقط، دون مساس بالدور أو الحظر أو الملف.
         || (isAdmin()
-          && request.resource.data.keys().hasOnly(userFields())
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['coins', 'updatedAt'])
           && request.resource.data.coins is int
@@ -130,7 +129,13 @@ service cloud.firestore {
     }
 
     match /boost_transactions/{txId} {
-      allow get, list: if signedIn()
+      // فحص الأدمن ووجود المستند قبل لمس resource.data، وإلا
+      // رُفضت قراءة معاملة غير موجودة بعد بـ403 بدل 404،
+      // فتعطل فحص تكرار الشحن في تطبيق الشحن قبل بدئه.
+      allow get: if isAdmin()
+        || (signedIn() && resource != null
+          && resource.data.ownerId == request.auth.uid);
+      allow list: if signedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if
         (signedIn()
@@ -157,7 +162,10 @@ service cloud.firestore {
     }
 
     match /boost_events/{eventId} {
-      allow get, list: if signedIn()
+      allow get: if isAdmin()
+        || (signedIn() && resource != null
+          && resource.data.ownerId == request.auth.uid);
+      allow list: if signedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if signedIn()
         && request.resource.data.visitorId == request.auth.uid
@@ -169,7 +177,10 @@ service cloud.firestore {
     }
 
     match /boost_notifications/{notificationId} {
-      allow get, list: if signedIn()
+      allow get: if isAdmin()
+        || (signedIn() && resource != null
+          && resource.data.ownerId == request.auth.uid);
+      allow list: if signedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if
         (signedIn()
@@ -212,7 +223,11 @@ service cloud.firestore {
     }
 
     match /boost_referral_claims/{claimId} {
-      allow get, list: if signedIn()
+      allow get: if isAdmin()
+        || (signedIn() && resource != null
+          && (resource.data.inviterUid == request.auth.uid
+            || resource.data.inviteeUid == request.auth.uid));
+      allow list: if signedIn()
         && (resource.data.inviterUid == request.auth.uid
           || resource.data.inviteeUid == request.auth.uid
           || isAdmin());
