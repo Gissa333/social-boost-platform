@@ -157,6 +157,11 @@ class FirebaseRepository(context: Context) : BoostRepository {
 
     override fun fetchMe(): BoostUser? {
         ensureFreshToken()
+        // جلسة مستعادة أو دخول مزود لم يكتمل إنشاء ملفه: أنشئه الآن
+        // مع العملات الترحيبية بدل عرض رصيد صفر.
+        if (getDocumentOrNull("boost_users", uid) == null) {
+            ensureUserDocument("")
+        }
         val fields = getDocumentOrNull("boost_users", uid) ?: return null
         return userFromJson(fields.put("uid", uid))
     }
@@ -184,13 +189,57 @@ class FirebaseRepository(context: Context) : BoostRepository {
 
     override fun fetchAccounts(): List<SocialAccount> {
         ensureFreshToken()
-        return listCollection("boost_accounts")
+        // قواعد Firestore ترفض سرد المجموعة دون تصفية (403)،
+        // لذا استعلم بالمنشورة غير المحظورة وحساباتي ثم ادمج.
+        val published = queryPublishedAccounts()
+        val mine = queryByField("boost_accounts", "ownerId", uid)
+        return (published + mine)
+            .distinctBy { it.first }
             .map { (id, f) -> accountFromJson(f.put("id", id)) }
             .filter { it.username.isNotBlank() }
     }
 
-    override fun fetchMyAccounts(): List<SocialAccount> =
-        fetchAccounts().filter { it.ownerId == uid }
+    override fun fetchMyAccounts(): List<SocialAccount> {
+        ensureFreshToken()
+        return queryByField("boost_accounts", "ownerId", uid)
+            .map { (id, f) -> accountFromJson(f.put("id", id)) }
+            .filter { it.username.isNotBlank() }
+    }
+
+    private fun queryPublishedAccounts(): List<Pair<String, JSONObject>> {
+        fun boolFilter(field: String, value: Boolean) = JSONObject().put(
+            "fieldFilter", JSONObject()
+                .put("field", JSONObject().put("fieldPath", field))
+                .put("op", "EQUAL")
+                .put("value", JSONObject().put("booleanValue", value))
+        )
+        val structured = JSONObject()
+            .put("from", JSONArray().put(JSONObject().put("collectionId", "boost_accounts")))
+            .put(
+                "where", JSONObject().put(
+                    "compositeFilter", JSONObject()
+                        .put("op", "AND")
+                        .put(
+                            "filters", JSONArray()
+                                .put(boolFilter("published", true))
+                                .put(boolFilter("banned", false))
+                        )
+                )
+            )
+            .put("limit", 300)
+        val body = JSONObject().put("structuredQuery", structured)
+        val raw = requestRaw("POST", "${documentsBase()}:runQuery", body.toString(), idToken)
+        val rows = JSONArray(raw)
+        val result = mutableListOf<Pair<String, JSONObject>>()
+        for (i in 0 until rows.length()) {
+            val doc = rows.getJSONObject(i).optJSONObject("document") ?: continue
+            result.add(
+                docIdFromName(doc.optString("name")) to
+                    decodeFields(doc.optJSONObject("fields") ?: JSONObject())
+            )
+        }
+        return result
+    }
 
     override fun saveAccount(account: SocialAccount): String {
         ensureFreshToken()
@@ -596,7 +645,7 @@ class FirebaseRepository(context: Context) : BoostRepository {
                 "كلمة المرور قصيرة، اجعلها 6 أحرف على الأقل."
             message.contains("INVALID_EMAIL") -> "صيغة البريد الإلكتروني غير صحيحة."
             code == 404 -> "المطلوب غير موجود."
-            code == 403 -> "لا تملك صلاحية تنفيذ هذه العملية بهذا الحساب."
+            code == 403 -> "رفض الخادم هذه العملية: تحقق أنك مسجل الدخول وأن البيانات مكتملة، ثم حاول مرة أخرى. إن تكرر الرفض سجّل الخروج وادخل من جديد."
             code == 409 -> "هذا العنصر موجود من قبل."
             else -> "تعذر إتمام العملية، حاول لاحقًا."
         }
