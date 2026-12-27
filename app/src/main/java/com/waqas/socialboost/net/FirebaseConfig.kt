@@ -11,10 +11,17 @@ package com.waqas.socialboost.net
  * Authentication ثم Email/Password، وFirestore Database،
  * وانشر قواعد firestore.rules الموجودة في جذر المشروع.
  *
- * دخول قوقل يحتاج إضافة مزود Google في Firebase Auth وعميل
- * OAuth للويب (GOOGLE_WEB_CLIENT_ID) وبصمة SHA-1 للتطبيق.
- * دخول فيسبوك يحتاج تطبيقًا في Meta for Developers ومعرّفه
- * وسرّه في مزود Facebook داخل Firebase Auth (FACEBOOK_APP_ID).
+ * دخول قوقل: مزود Google مفعّل في المشروع، ومعرف عميل
+ * الويب أدناه هو عميل OAuth الذي أنشأته Firebase تلقائيًا
+ * (ظهر في رابط المصادقة العام createAuthUri). يعمل الدخول
+ * عبر Credential Manager بشرط تسجيل بصمة SHA-1 لمفتاح
+ * توقيع التطبيق الثابت في إعدادات المشروع (تطبيق أندرويد
+ * com.waqas.socialboost)؛ دونها ترفض قوقل الطلب.
+ * دخول فيسبوك يحتاج تطبيقًا في Meta for Developers: يُملأ
+ * FACEBOOK_APP_ID هنا وحده، ويُفعّل مزود Facebook في
+ * Firebase Auth بمعرّف التطبيق وسرّه (السر في Firebase
+ * فقط، لا في هذا المستودع)، وتُسجل بصمة مفتاح التوقيع
+ * (Key Hash) في إعدادات تطبيق Meta.
  * حُقنت إعدادات مشروع waqas-social-boost؛ الوضع التجريبي المحلي لا يعمل إلا عند غياب الإعدادات.
  */
 object FirebaseConfig {
@@ -24,8 +31,9 @@ object FirebaseConfig {
     const val STORAGE_BUCKET: String = "waqas-social-boost.firebasestorage.app"
     const val MESSAGING_SENDER_ID: String = "349397142800"
     const val APP_ID: String = "1:349397142800:web:1fad3e5ceb30c14cdbe995"
-    const val GOOGLE_WEB_CLIENT_ID: String = ""
-    const val FACEBOOK_APP_ID: String = ""
+    const val GOOGLE_WEB_CLIENT_ID: String =
+        "349397142800-ehrcgunj01t51deufads9v3422bmj0p5.apps.googleusercontent.com"
+    const val FACEBOOK_APP_ID: String = "4664994760403629"
 
     val isEmbedded: Boolean
         get() = PROJECT_ID.isNotBlank() && WEB_API_KEY.isNotBlank()

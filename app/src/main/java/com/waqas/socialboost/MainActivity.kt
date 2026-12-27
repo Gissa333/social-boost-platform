@@ -11,6 +11,23 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.facebook.CallbackManager
+import com.facebook.FacebookCallback
+import com.facebook.FacebookException
+import com.facebook.FacebookSdk
+import com.facebook.login.LoginManager
+import com.facebook.login.LoginResult
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import java.security.MessageDigest
+import java.security.SecureRandom
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -311,23 +328,122 @@ class MainActivity : Activity() {
         setPadding(dp(12), dp(10), dp(12), dp(10))
     }
 
+    private var facebookCallbackManager: CallbackManager? = null
+
     private fun providerLogin(providerId: String) {
-        val ready = if (providerId == "google.com") FirebaseConfig.googleReady
-        else FirebaseConfig.facebookReady
-        if (!ready) {
+        if (repo.isDemo) {
+            toast("دخول المزودين يعمل على سيرفر Firebase الحقيقي فقط.")
+            return
+        }
+        when (providerId) {
+            "google.com" -> googleLogin()
+            else -> facebookLogin()
+        }
+    }
+
+    /**
+     * دخول قوقل الفعلي عبر Credential Manager: يختار المستخدم
+     * حسابه في واجهة قوقل، فيصل id_token ويُبادل بجلسة
+     * Firebase عبر signInWithProvider. شرط عمله تسجيل بصمة
+     * SHA-1 لمفتاح توقيع التطبيق في مشروع Firebase.
+     */
+    private fun googleLogin() {
+        if (!FirebaseConfig.googleReady) {
+            toast("معرف عميل قوقل غير مهيأ بعد.")
+            return
+        }
+        val nonceBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val nonce = MessageDigest.getInstance("SHA-256").digest(nonceBytes)
+            .joinToString("") { "%02x".format(it) }
+        val option = GetSignInWithGoogleOption.Builder(FirebaseConfig.GOOGLE_WEB_CLIENT_ID)
+            .setNonce(nonce)
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(option)
+            .build()
+        val manager = CredentialManager.create(this)
+        manager.getCredentialAsync(
+            this, request, CancellationSignal(),
+            { command -> runOnUiThread(command) },
+            object : androidx.credentials.CredentialManagerCallback<
+                GetCredentialResponse, GetCredentialException> {
+                override fun onResult(result: GetCredentialResponse) {
+                    val credential = result.credential
+                    if (credential is CustomCredential &&
+                        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                    ) {
+                        val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                        finishProviderLogin("google.com", token)
+                    } else {
+                        toast("تعذر قراءة حساب قوقل المختار.")
+                    }
+                }
+
+                override fun onError(e: GetCredentialException) {
+                    val message = when {
+                        e is NoCredentialException ->
+                            "لا حساب قوقل متاح على هذا الهاتف، أضف حسابًا أو ادخل بالبريد."
+                        e.message?.contains("28444") == true ||
+                            e.message?.lowercase()?.contains("developer console") == true ->
+                            "قوقل رفضت الطلب لأن بصمة توقيع التطبيق غير مسجلة بعد في مشروع Firebase."
+                        else -> "أُلغي دخول قوقل أو تعذر: ${e.message ?: "حاول مرة أخرى"}"
+                    }
+                    toast(message)
+                }
+            }
+        )
+    }
+
+    /**
+     * دخول فيسبوك عبر حزمة Meta الرسمية. يعمل فور ملء
+     * FACEBOOK_APP_ID في FirebaseConfig وتفعيل مزود Facebook
+     * في Firebase Auth بمعرّف التطبيق وسرّه؛ لا سر في الكود.
+     */
+    private fun facebookLogin() {
+        if (!FirebaseConfig.facebookReady) {
             AlertDialog.Builder(this)
-                .setTitle("يحتاج إعدادًا أولًا")
+                .setTitle("يحتاج تطبيق Meta أولًا")
                 .setMessage(
-                    if (providerId == "google.com")
-                        "دخول قوقل مهيأ في الكود، ويحتاج تفعيل مزود Google في Firebase Auth وعميل OAuth للويب وبصمة SHA-1 للتطبيق، ثم حقن GOOGLE_WEB_CLIENT_ID في FirebaseConfig. دخول البريد يعمل كاملًا الآن."
-                    else
-                        "دخول فيسبوك مهيأ في الكود، ويحتاج تطبيقًا في Meta for Developers وتفعيل مزود Facebook في Firebase Auth بمعرّفه وسرّه، ثم حقن FACEBOOK_APP_ID في FirebaseConfig. دخول البريد يعمل كاملًا الآن."
+                    "دخول فيسبوك جاهز في الكود، ويعمل فور إنشاء تطبيق في Meta for Developers وملء معرفه في إعدادات التطبيق وتفعيل مزود فيسبوك في Firebase. دخول البريد وقوقل متاحان الآن."
                 )
                 .setPositiveButton("فهمت", null)
                 .show()
             return
         }
-        toast("إعدادات المزود موجودة؛ يلزم ربط واجهة اختيار الحساب من حزمة OAuth قبل الاستعمال.")
+        if (!FacebookSdk.isInitialized()) {
+            FacebookSdk.setApplicationId(FirebaseConfig.FACEBOOK_APP_ID)
+            FacebookSdk.sdkInitialize(this)
+        }
+        val callbackManager = CallbackManager.Factory.create()
+        facebookCallbackManager = callbackManager
+        LoginManager.getInstance().registerCallback(
+            callbackManager,
+            object : FacebookCallback<LoginResult> {
+                override fun onSuccess(result: LoginResult) {
+                    finishProviderLogin(
+                        "facebook.com", result.accessToken.token
+                    )
+                }
+
+                override fun onCancel() = toast("أُلغي دخول فيسبوك.")
+                override fun onError(error: FacebookException) =
+                    toast("تعذر دخول فيسبوك: ${error.message ?: "حاول مرة أخرى"}")
+            }
+        )
+        LoginManager.getInstance()
+            .logInWithReadPermissions(this, listOf("public_profile", "email"))
+    }
+
+    private fun finishProviderLogin(providerId: String, token: String) {
+        runRepo({
+            repo.signInWithProvider(providerId, token)
+            if (draftReferral.isNotBlank()) {
+                try { repo.applyReferralCode(draftReferral) } catch (e: Exception) { /* يُبلَّغ تاليًا */ }
+            }
+        }, onDone = {
+            tab = "discover"
+            loadAll { renderMain() }
+        })
     }
 
     private fun submitAuth() {
@@ -1051,6 +1167,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        facebookCallbackManager?.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_PHOTO || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         executor.execute {
