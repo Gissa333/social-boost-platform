@@ -1,10 +1,16 @@
-name: Build APK
+name: Build APK and AAB
+
+# يبني تطبيق منصة «روّج حسابك» على خوادم GitHub وينشر APK في Releases.
+# © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة.
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,38 +22,46 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
-      - name: Decode stable signing key
+          gradle-version: '8.11.1'
+      - name: Decrypt stable signing key
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
         run: |
-          test -n "$RELEASE_STORE_PASSWORD"
-          base64 -d signing/release.p12.enc.b64 > "$RUNNER_TEMP/release.p12.enc"
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$RUNNER_TEMP/release.p12.enc" -out "$RUNNER_TEMP/release.p12" -pass env:RELEASE_STORE_PASSWORD
+          if [ -z "$RELEASE_STORE_PASSWORD" ]; then
+            echo "RELEASE_STORE_PASSWORD secret is required to decrypt the signing key." >&2
+            exit 1
+          fi
+          base64 -d signing/release.p12.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -pass env:RELEASE_STORE_PASSWORD -out "$RUNNER_TEMP/release.p12"
           echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
-          echo "RELEASE_KEY_ALIAS=waqas-social-boost" >> "$GITHUB_ENV"
-          echo "RELEASE_KEY_PASSWORD=$RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
-      - name: Build APK
+      - name: Build release APK and AAB
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-        run: gradle assembleDebug --stacktrace
-      - name: Rename APK
+          RELEASE_KEY_ALIAS: waqas-social-boost
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        run: gradle assembleRelease bundleRelease --stacktrace
+      - name: Rename outputs
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/social-boost-platform.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/social-boost-platform.apk
+          cp app/build/outputs/bundle/release/app-release.aab dist/social-boost-platform.aab
           ls -lh dist/
-      - name: Upload APK artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: social-boost-platform-apk
-          path: dist/social-boost-platform.apk
-      - name: Publish APK to Releases
+          name: social-boost-platform-release
+          path: |
+            dist/social-boost-platform.apk
+            dist/social-boost-platform.aab
+      - name: Publish to Releases
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v1.1.0 dist/social-boost-platform.apk --title "منصة روّج حسابك v1.1.0" --notes "ملف APK جاهز للتثبيت." || gh release upload v1.1.0 dist/social-boost-platform.apk --clobber
+          gh release create v1.1.5 dist/social-boost-platform.apk dist/social-boost-platform.aab \
+            --title "منصة روّج حسابك v1.1.5" \
+            --notes "APK للتثبيت المباشر وAAB لمتجر Google Play. © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة." \
+            || gh release upload v1.1.5 dist/social-boost-platform.apk dist/social-boost-platform.aab --clobber
