@@ -84,6 +84,30 @@ object CoinCelebrationLogic {
         !claimedBefore && claimedAfter
 }
 
+/**
+ * تحديث الرصيد حيًا أثناء فتح التطبيق: جلب دوري قصير ما دام
+ * التطبيق في الواجهة، فيظهر رصيد الهدية خلال ثوانٍ دون إعادة
+ * تشغيل. الزيادة الخارجية (هدية أدمن) تُحتفل مرة واحدة فقط،
+ * لأن الرصيد المعروف يُحدَّث فور رصدها فلا تتكرر في الجلب التالي.
+ */
+object LiveBalanceLogic {
+    /** كل خمس ثوانٍ: ظهور سريع دون إفراط في الطلبات أو البطارية. */
+    const val POLL_INTERVAL_MS = 5_000L
+
+    /**
+     * مقدار الزيادة التي لم يسببها المستخدم من داخل التطبيق.
+     * أول جلب بعد الدخول أو تبديل الحساب لا احتفال فيه، والنقصان
+     * أو الثبات لا احتفال فيه، وكسب محلي معلّق يُخصم من الزيادة
+     * حتى لا يُحتفل به مرتين.
+     */
+    fun externalGain(previous: Long?, current: Long, locallyPending: Long): Long {
+        if (previous == null) return 0L
+        val delta = current - previous
+        if (delta <= 0L) return 0L
+        return (delta - locallyPending.coerceAtLeast(0L)).coerceAtLeast(0L)
+    }
+}
+
 data class SocialAccount(
     val id: String = "",
     val ownerId: String = "",

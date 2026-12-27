@@ -5,6 +5,7 @@ import com.waqas.socialboost.data.CoinCelebrationLogic
 import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
 import com.waqas.socialboost.data.DiscoveryLogic
+import com.waqas.socialboost.data.LiveBalanceLogic
 import com.waqas.socialboost.data.Platform
 import com.waqas.socialboost.data.ProfileDraft
 import com.waqas.socialboost.data.ProfileDraftLogic
@@ -162,6 +163,23 @@ class BoostLogicTest {
         assertTrue(CoinCelebrationLogic.profileRewardEarned(false, true))
         assertFalse(CoinCelebrationLogic.profileRewardEarned(true, true))
         assertFalse(CoinCelebrationLogic.profileRewardEarned(false, false))
+    }
+
+    @Test
+    fun liveBalanceGiftCelebratedOnce() {
+        // هدية أدمن أثناء فتح التطبيق: الزيادة كلها احتفال.
+        assertEquals(250L, LiveBalanceLogic.externalGain(40, 290, 0))
+        // الجلب التالي بالرصيد نفسه لا يكرر الاحتفال.
+        assertEquals(0L, LiveBalanceLogic.externalGain(290, 290, 0))
+        // أول جلب بعد الدخول أو تبديل الحساب لا احتفال فيه.
+        assertEquals(0L, LiveBalanceLogic.externalGain(null, 290, 0))
+        // نقصان الرصيد بإبراز لا احتفال فيه.
+        assertEquals(0L, LiveBalanceLogic.externalGain(290, 240, 0))
+        // كسب محلي معلّق يُخصم حتى لا يُحتفل به مرتين.
+        assertEquals(0L, LiveBalanceLogic.externalGain(40, 60, 20))
+        assertEquals(250L, LiveBalanceLogic.externalGain(40, 310, 20))
+        // إيقاع الجلب قصير دون إفراط.
+        assertTrue(LiveBalanceLogic.POLL_INTERVAL_MS in 3_000L..10_000L)
     }
 
     @Test

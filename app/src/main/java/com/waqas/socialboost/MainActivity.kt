@@ -54,6 +54,7 @@ import com.waqas.socialboost.data.CoinCelebrationLogic
 import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
 import com.waqas.socialboost.data.DiscoveryLogic
+import com.waqas.socialboost.data.LiveBalanceLogic
 import com.waqas.socialboost.data.Platform
 import com.waqas.socialboost.data.ProfileDraft
 import com.waqas.socialboost.data.ProfileDraftLogic
@@ -130,6 +131,18 @@ class MainActivity : Activity() {
     private var profileRewardClaimedBefore: Boolean? = null
     private var coinBadge: TextView? = null
 
+    // تحديث الرصيد حيًا: آخر رصيد معروف لهذا الحساب، وجلب دوري
+    // ما دام التطبيق في الواجهة والمستخدم مسجلًا.
+    private var lastKnownCoins: Long? = null
+    private var inForeground = false
+    private var liveRefreshScheduled = false
+    private val liveRefreshRunnable = Runnable {
+        liveRefreshScheduled = false
+        if (!inForeground) return@Runnable
+        refreshBalanceLive()
+        scheduleLiveRefresh()
+    }
+
     private var editingAccount: SocialAccount? = null
     private var formPlatform = Platform.TIKTOK
     private var formUsername = ""
@@ -148,9 +161,85 @@ class MainActivity : Activity() {
         }, 1200)
     }
 
+    override fun onResume() {
+        super.onResume()
+        inForeground = true
+        // تحديث فوري عند العودة إلى الواجهة ثم جلب دوري كل خمس ثوانٍ.
+        if (::repo.isInitialized && repo.isSignedIn && me != null) {
+            refreshBalanceLive()
+        }
+        scheduleLiveRefresh()
+    }
+
+    override fun onPause() {
+        inForeground = false
+        mainHandler.removeCallbacks(liveRefreshRunnable)
+        liveRefreshScheduled = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacks(liveRefreshRunnable)
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun scheduleLiveRefresh() {
+        if (!inForeground || liveRefreshScheduled) return
+        if (!::repo.isInitialized || !repo.isSignedIn) return
+        liveRefreshScheduled = true
+        mainHandler.postDelayed(
+            liveRefreshRunnable, LiveBalanceLogic.POLL_INTERVAL_MS
+        )
+    }
+
+    /**
+     * جلب خفيف للملف والرصيد أثناء فتح التطبيق، فيظهر رصيد هدية
+     * الأدمن خلال ثوانٍ دون إغلاق أو زر. عند تغيّر الرصيد تُجلب
+     * المعاملات والإشعارات معه ليظهر إشعار الهدية. لا يعمل أثناء
+     * عملية جارية أو كسب محلي معلّق حتى لا يتكرر الاحتفال، ونتيجة
+     * جلسة سابقة أو خلفية تُهمل فلا يتسرب رصيد حساب لآخر.
+     */
+    private fun refreshBalanceLive() {
+        if (!inForeground || busy || pendingCelebrationCoins > 0) return
+        if (!::repo.isInitialized || !repo.isSignedIn || me == null) return
+        val uidAtStart = repo.uid
+        executor.execute {
+            try {
+                val user = repo.fetchMe() ?: return@execute
+                val changed = lastKnownCoins != null &&
+                    user.coins != lastKnownCoins
+                val txs = if (changed) repo.fetchTransactions() else null
+                val notifs = if (changed) repo.fetchNotifications() else null
+                runOnUiThread {
+                    if (!inForeground || repo.uid != uidAtStart || busy) {
+                        return@runOnUiThread
+                    }
+                    val gain = LiveBalanceLogic.externalGain(
+                        lastKnownCoins, user.coins, pendingCelebrationCoins
+                    )
+                    lastKnownCoins = user.coins
+                    me = user
+                    if (txs != null) transactions = txs
+                    if (notifs != null) notifications = notifs
+                    profileDraft = ProfileDraftLogic.bind(
+                        profileDraft, repo.uid, user.name, user.photo
+                    )
+                    if (!changed) return@runOnUiThread
+                    // إعادة الرسم عند تغيّر فعلي فقط، ودون مقاطعة كتابة
+                    // جارية أو نموذج حساب مفتوح حتى لا تُمسح خانة.
+                    val typing = currentFocus is EditText
+                    if (!typing && editingAccount == null) renderMain()
+                    else coinBadge?.text = "🪙 ${user.coins}"
+                    if (gain > 0) {
+                        playCoinChime()
+                        animateCoins(gain, user.coins)
+                    }
+                }
+            } catch (e: Exception) {
+                // جلب دوري صامت: فشله لا يزعج المستخدم، والتالي يعوّضه.
+            }
+        }
     }
 
     // ---------- أدوات عامة ----------
@@ -203,9 +292,11 @@ class MainActivity : Activity() {
             profileDraft = ProfileDraftLogic.bind(
                 profileDraft, repo.uid, me?.name ?: "", me?.photo ?: ""
             )
+            lastKnownCoins = me?.coins
             checkBoostExpiry()
             after()
             maybeCelebrateCoins()
+            scheduleLiveRefresh()
         }, onError = { message ->
             toast(message)
             if (repo.isSignedIn) renderMain() else renderAuth()
@@ -224,6 +315,8 @@ class MainActivity : Activity() {
         pendingCelebrationCoins = 0L
         profileRewardClaimedBefore = null
         coinBadge = null
+        // رصيد الحساب السابق لا يُقارن برصيد من يدخل بعده أبدًا.
+        lastKnownCoins = null
         pendingPhotoUid = ""
         draftSearch = ""; filterPlatform = null; filterCategory = null
         reportMonthly = false
