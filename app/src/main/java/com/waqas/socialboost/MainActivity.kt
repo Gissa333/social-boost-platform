@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -36,6 +37,7 @@ import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
@@ -48,6 +50,7 @@ import android.widget.TextView
 import com.waqas.socialboost.data.AccountEvent
 import com.waqas.socialboost.data.AccountReport
 import com.waqas.socialboost.data.AppNotification
+import com.waqas.socialboost.data.AvatarLogic
 import com.waqas.socialboost.data.BoostUser
 import com.waqas.socialboost.data.Categories
 import com.waqas.socialboost.data.CoinCelebrationLogic
@@ -798,10 +801,91 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    /**
+     * صورة بروفايل دائرية منسقة بمقاس ثابت وإطار متدرج من هوية
+     * التطبيق: قصّ مربع منحاز لأعلى الصورة يحفظ الوجه والرأس
+     * ولا يمدد الصورة، وأحرف أولى من الاسم عند غيابها. تُستعمل
+     * في كل موضع تظهر فيه الصورة حتى لا تُقصّ في أي شاشة.
+     */
+    private fun avatarView(
+        photoValue: String, name: String, sizeDp: Int,
+        onClick: (() -> Unit)? = null
+    ): FrameLayout {
+        val frame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+            if (onClick != null) setOnClickListener { onClick() }
+        }
+        val initials = text(
+            AvatarLogic.initials(name), sizeDp * 0.34f, Color.WHITE, true, Gravity.CENTER
+        ).apply {
+            background = ovalGradient(this@MainActivity)
+            gravity = Gravity.CENTER
+        }
+        frame.addView(
+            initials,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            // الإطار المتدرج يظهر حول الصورة بسمك الحشوة، وقصّ
+            // المخطط البيضاوي يجعل الصورة نفسها دائرة لا مستطيلًا.
+            background = ovalGradient(this@MainActivity)
+            val ring = dp(maxOf(2, sizeDp / 28))
+            setPadding(ring, ring, ring, ring)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            clipToOutline = true
+            visibility = View.GONE
+            tag = photoValue
+        }
+        frame.addView(
+            image,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        fun show(bitmap: Bitmap) {
+            image.setImageBitmap(squareBitmap(bitmap))
+            image.visibility = View.VISIBLE
+            initials.visibility = View.GONE
+        }
+        val bitmap = decodePhoto(photoValue)
+        if (bitmap != null) show(bitmap)
+        else if (photoValue.startsWith("http")) {
+            // صورة مزود الدخول رابط بعيد: تُحمَّل وتُعرض عند وصولها،
+            // وتبقى الأحرف الأولى ظاهرة حتى تصل أو إن تعذر تحميلها.
+            executor.execute {
+                try {
+                    val bytes = java.net.URL(photoValue).openStream()
+                        .use { it.readBytes() }
+                    val remote = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (remote != null) runOnUiThread {
+                        if (image.tag == photoValue) show(remote)
+                    }
+                } catch (e: Exception) { /* تبقى الأحرف الأولى */ }
+            }
+        }
+        return frame
+    }
+
+    /** قصّ مربع منحاز لأعلى الصورة حتى لا يُقصّ الرأس والوجه. */
+    private fun squareBitmap(bitmap: Bitmap): Bitmap {
+        val (x, y, side) = AvatarLogic.squareCrop(bitmap.width, bitmap.height)
+        if (side <= 0 || (x == 0 && y == 0 && side == bitmap.width &&
+                side == bitmap.height)
+        ) return bitmap
+        return Bitmap.createBitmap(bitmap, x, y, side, side)
+    }
+
     private fun header(): View {
         val bar = row().apply {
             background = gradient(this@MainActivity, 0)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             elevation = dp(4).toFloat()
         }
         bar.addWeighted(text("✦ روّج حسابك", 22f, Color.WHITE, true))
@@ -812,6 +896,15 @@ class MainActivity : Activity() {
         }
         coinBadge = badge
         bar.addView(badge)
+        val avatar = avatarView(me?.photo ?: "", me?.name ?: "", 42) {
+            tab = "profile"
+            editingAccount = null
+            renderMain()
+        }
+        avatar.layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            marginStart = dp(10)
+        }
+        bar.addView(avatar)
         return bar
     }
 
@@ -822,7 +915,8 @@ class MainActivity : Activity() {
             "my" to "حساباتي",
             "coins" to "العملات",
             "reports" to "تقاريري",
-            "notifications" to if (unread > 0) "إشعارات ($unread)" else "إشعارات",
+            // العدد في سطر ثانٍ مقصود حتى لا تنكسر كلمة «إشعارات».
+            "notifications" to if (unread > 0) "إشعارات\n($unread)" else "إشعارات",
             "profile" to "حسابي"
         )
         val bar = row().apply {
@@ -834,9 +928,21 @@ class MainActivity : Activity() {
                 tab = id
                 editingAccount = null
                 renderMain()
+            }.apply {
+                // ستة تبويبات في عرض الشاشة: خط أصغر وحشوة ضيقة
+                // وارتفاع موحد وسطرا إشعارات دون انكسار أي كلمة.
+                textSize = 12.5f
+                maxLines = 2
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                setLineSpacing(0f, 1.05f)
             }
             if (tab == id) button.background = gradient(this, 14)
-            bar.addWeighted(button)
+            button.layoutParams =
+                LinearLayout.LayoutParams(0, dp(54), 1f).apply {
+                    marginEnd = dp(3)
+                }
+            bar.addView(button)
         }
         return bar
     }
@@ -926,10 +1032,25 @@ class MainActivity : Activity() {
                 setPadding(dp(10), dp(4), dp(10), dp(4))
             }, 6)
         }
-        card.addFull(text("@${account.username}", 17f, Palette.INK, true), 8)
-        if (account.displayName.isNotBlank()) {
-            card.addFull(text(account.displayName, 14f, Palette.MUTED), 2)
+        val ownerRow = row()
+        val ownerAvatar = avatarView(
+            account.ownerPhoto,
+            account.ownerName.ifBlank { account.displayName.ifBlank { account.username } },
+            44
+        )
+        ownerRow.addView(ownerAvatar)
+        val ownerNames = column(0).apply {
+            addView(text("@${account.username}", 16f, Palette.INK, true))
+            val shownName = account.displayName.ifBlank { account.ownerName }
+            if (shownName.isNotBlank()) {
+                addView(text(shownName, 13f, Palette.MUTED))
+            }
         }
+        ownerNames.layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { marginStart = dp(10) }
+        ownerRow.addView(ownerNames)
+        card.addFull(ownerRow, 10)
         card.addFull(text("الفئة: ${account.category}", 13f, Palette.BLUE), 4)
         if (account.description.isNotBlank()) {
             card.addFull(text(account.description, 13f, Palette.MUTED), 4)
@@ -1029,14 +1150,23 @@ class MainActivity : Activity() {
     private fun myAccountCard(account: SocialAccount): View {
         val platform = Platform.fromId(account.platform)
         val card = card()
-        card.addFull(text(
-            "${platform.badge} @${account.username} • ${platform.label}",
-            17f, Palette.INK, true
-        ))
-        card.addFull(text(
-            "الفئة: ${account.category} • 👁 ${account.visits} • 🔗 ${account.clicks}",
-            14f, Palette.MUTED), 4
-        )
+        val headRow = row()
+        headRow.addView(avatarView(me?.photo ?: "", me?.name ?: "", 48))
+        val headTexts = column(0).apply {
+            addView(text(
+                "${platform.badge} @${account.username} • ${platform.label}",
+                17f, Palette.INK, true
+            ))
+            addView(text(
+                "الفئة: ${account.category} • 👁 ${account.visits} • 🔗 ${account.clicks}",
+                14f, Palette.MUTED
+            ))
+        }
+        headTexts.layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { marginStart = dp(12) }
+        headRow.addView(headTexts)
+        card.addFull(headRow)
         card.addFull(text(
             if (account.banned) "⛔ محظور من الإدارة" else boostRemainingText(account),
             14f, if (account.isBoosted()) Palette.ORANGE else Palette.MUTED, true
@@ -1375,39 +1505,64 @@ class MainActivity : Activity() {
         val user = me
         content.addFull(text("حسابي", 22f, Palette.DEEP, true), 8)
         if (repo.isDemo) content.addFull(demoBanner(), 8)
-        val photoView = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(110), dp(110)).apply {
+        // بطاقة بروفايل أنيقة: صورة دائرية في المنتصف بإطار متدرج
+        // وأيقونة كاميرا، وتحتها الاسم والبريد وشارتا الرصيد والدعوة.
+        val profileCard = card()
+        val photoValue = profileDraft.photo.ifBlank { user?.photo ?: "" }
+        val avatarWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(128), dp(128)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(6)
             }
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = ovalGradient(this@MainActivity)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            val photoValue = profileDraft.photo.ifBlank { user?.photo ?: "" }
-            val bitmap = decodePhoto(photoValue)
-            if (bitmap != null) setImageBitmap(bitmap)
-            else {
-                setImageResource(R.drawable.ic_launcher)
-                // صورة مزود الدخول رابط بعيد: تُحمَّل لصاحب الجلسة فقط.
-                if (photoValue.startsWith("http")) {
-                    val ownerUid = repo.uid
-                    executor.execute {
-                        try {
-                            val bytes = java.net.URL(photoValue).openStream()
-                                .use { it.readBytes() }
-                            val remote = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            if (remote != null) runOnUiThread {
-                                if (repo.uid == ownerUid &&
-                                    profileDraft.photo == photoValue
-                                ) setImageBitmap(remote)
-                            }
-                        } catch (e: Exception) { /* تبقى الأيقونة الافتراضية */ }
-                    }
-                }
-            }
+        }
+        avatarWrap.addView(
+            avatarView(photoValue, profileDraft.name.ifBlank { user?.name ?: "" }, 128) {
+                pickPhoto()
+            },
+            FrameLayout.LayoutParams(dp(128), dp(128))
+        )
+        val cameraBadge = text("📷", 16f, Color.WHITE, true, Gravity.CENTER).apply {
+            background = gradient(this@MainActivity, 999)
+            gravity = Gravity.CENTER
+            elevation = dp(4).toFloat()
             setOnClickListener { pickPhoto() }
         }
-        content.addFull(photoView, 12)
-        content.addFull(softButton("تغيير صورة البروفايل") { pickPhoto() }, 8)
+        avatarWrap.addView(
+            cameraBadge,
+            FrameLayout.LayoutParams(dp(38), dp(38)).apply {
+                gravity = Gravity.BOTTOM or Gravity.START
+            }
+        )
+        profileCard.addView(avatarWrap)
+        profileCard.addFull(
+            text(
+                profileDraft.name.ifBlank { user?.name ?: "" },
+                21f, Palette.INK, true, Gravity.CENTER
+            ), 12
+        )
+        profileCard.addFull(
+            text(user?.email ?: repo.email, 14f, Palette.MUTED, false, Gravity.CENTER), 4
+        )
+        val chips = row().apply { gravity = Gravity.CENTER }
+        chips.addView(text("🪙 ${user?.coins ?: 0} عملة", 15f, Palette.INK, true).apply {
+            background = goldGradient(this@MainActivity)
+            setPadding(dp(16), dp(7), dp(16), dp(7))
+        })
+        val referralChip = text(
+            "كود دعوتك: ${user?.referralCode ?: "—"}", 14f, Palette.BLUE, true
+        ).apply {
+            background = rounded(Palette.PALE, 999, this@MainActivity).apply {
+                setStroke(dp(1), Palette.STROKE)
+            }
+            setPadding(dp(16), dp(7), dp(16), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+        }
+        chips.addView(referralChip)
+        profileCard.addFull(chips, 14)
+        profileCard.addFull(softButton("تغيير صورة البروفايل") { pickPhoto() }, 14)
+        content.addFull(profileCard, 12)
         content.addFull(text("الاسم الكامل", 15f, Palette.INK, true), 14)
         val nameInput = input("اسمك الكامل", profileDraft.name)
         watch(nameInput) {
@@ -1416,9 +1571,6 @@ class MainActivity : Activity() {
             }
         }
         content.addFull(nameInput, 6)
-        content.addFull(text("البريد: ${user?.email ?: repo.email}", 14f, Palette.MUTED), 10)
-        content.addFull(text("رصيدك: 🪙 ${user?.coins ?: 0} • كود دعوتك: ${user?.referralCode ?: "—"}",
-            14f, Palette.MUTED), 4)
         content.addFull(primaryButton("حفظ الملف الشخصي") {
             if (profileDraft.ownerUid != repo.uid) {
                 toast("أعد تحميل حسابك قبل حفظ الملف."); return@primaryButton
@@ -1531,7 +1683,9 @@ class MainActivity : Activity() {
                 val bitmap = contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it)
                 } ?: throw Exception("no image")
-                val scaled = scaleBitmap(bitmap, 400)
+                // تُحفظ الصورة مربعة مقصوصة من قرب أعلاها حتى
+                // يظهر الوجه كاملًا في الدائرة في كل الشاشات.
+                val scaled = scaleBitmap(squareBitmap(bitmap), 400)
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
                 val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)

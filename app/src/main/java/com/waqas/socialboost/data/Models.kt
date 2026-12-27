@@ -75,6 +75,34 @@ object ProfileDraftLogic {
     fun clear(): ProfileDraft = ProfileDraft()
 }
 
+/**
+ * عرض صورة البروفايل دائرة منسقة: قصّ مربع متناسب لا يمدد
+ * الصورة، ومنحاز لأعلى الصورة الطولية حتى يبقى الوجه والرأس
+ * ظاهرين بدل قصّهما من المنتصف، وأحرف أولى عند غياب الصورة.
+ */
+object AvatarLogic {
+    /** الأحرف الأولى من أول كلمتين في الاسم، أو نجمة عند غيابه. */
+    fun initials(name: String): String {
+        val parts = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return "✦"
+        return parts.take(2).joinToString("") { it.first().uppercase() }
+    }
+
+    /**
+     * مستطيل القصّ المربع داخل صورة بعرض وارتفاع معلومين:
+     * يعيد [x, y, side]. الصورة الطولية تُقصّ من قرب أعلاها
+     * (انحياز 18٪ من الفائض) حفظًا للرأس والوجه، والعريضة
+     * تُقصّ من منتصفها أفقيًا.
+     */
+    fun squareCrop(width: Int, height: Int): IntArray {
+        if (width <= 0 || height <= 0) return intArrayOf(0, 0, 0)
+        val side = minOf(width, height)
+        val x = (width - side) / 2
+        val y = ((height - side) * 0.18f).toInt()
+        return intArrayOf(x, y, side)
+    }
+}
+
 /** قرار احتفال العملات: عند الكسب الفعلي فقط، ولا يتكرر بلا كسب جديد. */
 object CoinCelebrationLogic {
     fun welcomeDue(createdAt: Long, now: Long, alreadyCelebrated: Boolean): Boolean =

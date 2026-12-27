@@ -25,8 +25,8 @@ android {
         applicationId = "com.waqas.socialboost"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.1.4"
     }
     // مفتاح توقيع ثابت من أسرار GitHub Actions فقط؛ لا يوضع
     // المفتاح ولا كلمات مروره في المستودع العام. دون الأسرار

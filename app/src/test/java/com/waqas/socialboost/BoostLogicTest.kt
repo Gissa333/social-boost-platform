@@ -1,6 +1,7 @@
 package com.waqas.socialboost
 
 import com.waqas.socialboost.data.AccountEvent
+import com.waqas.socialboost.data.AvatarLogic
 import com.waqas.socialboost.data.CoinCelebrationLogic
 import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
@@ -180,6 +181,28 @@ class BoostLogicTest {
         assertEquals(250L, LiveBalanceLogic.externalGain(40, 310, 20))
         // إيقاع الجلب قصير دون إفراط.
         assertTrue(LiveBalanceLogic.POLL_INTERVAL_MS in 3_000L..10_000L)
+    }
+
+    @Test
+    fun avatarInitialsAndSquareCropKeepsFace() {
+        assertEquals("TS", AvatarLogic.initials("Tasnim Soma"))
+        assertEquals("و", AvatarLogic.initials("وقاص"))
+        assertEquals("✦", AvatarLogic.initials("  "))
+        // صورة طولية: القصّ مربع من قرب الأعلى حفظًا للرأس والوجه.
+        val portrait = AvatarLogic.squareCrop(400, 800)
+        assertEquals(0, portrait[0])
+        assertEquals(72, portrait[1])
+        assertEquals(400, portrait[2])
+        // صورة عريضة: القصّ من المنتصف أفقيًا دون تمدد.
+        val landscape = AvatarLogic.squareCrop(800, 400)
+        assertEquals(200, landscape[0])
+        assertEquals(0, landscape[1])
+        assertEquals(400, landscape[2])
+        // صورة مربعة تبقى كما هي.
+        val square = AvatarLogic.squareCrop(400, 400)
+        assertEquals(0, square[0])
+        assertEquals(0, square[1])
+        assertEquals(400, square[2])
     }
 
     @Test
