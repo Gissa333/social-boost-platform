@@ -17,6 +17,9 @@ rules_version = '2';
 // حساب خارجي ولا قراءة لحالة متابعة. زيادة العملات من العميل
 // محدودة بسقف لكل عملية، وللحماية الكاملة من التلاعب يُنصح
 // لاحقًا بنقل منح العملات إلى Cloud Functions.
+// تطبيق «شحن عملات روّج حسابك» للأدمن وحده: سرد المستخدمين
+// وزيادة رصيد أي مستخدم هديةً مع معاملة admin_gift وإشعار
+// للمستلم، دون فتح أيٍّ من ذلك للمستخدمين العاديين.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -58,19 +61,29 @@ service cloud.firestore {
       // المستخدم يعدل ملفه وعملاته بحدود: لا رصيد سالب،
       // ولا زيادة تتجاوز 90 عملة في عملية واحدة (أكبر مكافأة
       // مشروعة مجمعة)، ولا ترقية دور ولا رفع حظر عن نفسه.
-      allow update: if signedIn()
-        && request.auth.uid == userId
-        && resource.data.banned == false
-        && request.resource.data.keys().hasOnly(userFields())
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.role == resource.data.role
-        && request.resource.data.banned == resource.data.banned
-        && request.resource.data.referralCode == resource.data.referralCode
-        && request.resource.data.coins is int
-        && request.resource.data.coins >= 0
-        && request.resource.data.coins <= resource.data.coins + 90
-        && (!('photo' in request.resource.data)
-          || request.resource.data.photo.size() <= 200000);
+      allow update: if
+        (signedIn()
+          && request.auth.uid == userId
+          && resource.data.banned == false
+          && request.resource.data.keys().hasOnly(userFields())
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.banned == resource.data.banned
+          && request.resource.data.referralCode == resource.data.referralCode
+          && request.resource.data.coins is int
+          && request.resource.data.coins >= 0
+          && request.resource.data.coins <= resource.data.coins + 90
+          && (!('photo' in request.resource.data)
+            || request.resource.data.photo.size() <= 200000))
+        // الأدمن وحده يشحن هدية عملات لأي مستخدم من تطبيق الشحن:
+        // زيادة الرصيد فقط، دون مساس بالدور أو الحظر أو الملف.
+        || (isAdmin()
+          && request.resource.data.keys().hasOnly(userFields())
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['coins', 'updatedAt'])
+          && request.resource.data.coins is int
+          && request.resource.data.coins > resource.data.coins
+          && request.resource.data.coins <= resource.data.coins + 10000000);
       allow delete: if isAdmin();
     }
 
@@ -119,13 +132,27 @@ service cloud.firestore {
     match /boost_transactions/{txId} {
       allow get, list: if signedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if signedIn()
-        && request.resource.data.ownerId == request.auth.uid
-        && request.resource.data.keys().hasOnly(
-          ['ownerId', 'type', 'amount', 'note', 'accountId', 'createdAt'])
-        && request.resource.data.amount is int
-        && request.resource.data.amount >= -800
-        && request.resource.data.amount <= 100;
+      allow create: if
+        (signedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(
+            ['ownerId', 'type', 'amount', 'note', 'accountId', 'createdAt'])
+          && request.resource.data.amount is int
+          && request.resource.data.amount >= -800
+          && request.resource.data.amount <= 100)
+        // معاملة هدية الشحن: الأدمن وحده يكتبها في سجل المستلم،
+        // موسومة بمعرفه حتى يظهر سجل عمليات الشحن عنده.
+        || (isAdmin()
+          && request.resource.data.type == 'admin_gift'
+          && request.resource.data.adminId == request.auth.uid
+          && request.resource.data.keys().hasOnly(
+            ['ownerId', 'type', 'amount', 'note', 'accountId', 'createdAt',
+             'adminId', 'targetName', 'targetEmail'])
+          && request.resource.data.amount is int
+          && request.resource.data.amount >= 1
+          && request.resource.data.amount <= 10000000
+          && request.resource.data.note is string
+          && request.resource.data.note.size() <= 500);
       allow update, delete: if isAdmin();
     }
 
@@ -144,10 +171,20 @@ service cloud.firestore {
     match /boost_notifications/{notificationId} {
       allow get, list: if signedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if signedIn()
-        && request.resource.data.ownerId == request.auth.uid
-        && request.resource.data.keys().hasOnly(
-          ['ownerId', 'title', 'body', 'read', 'createdAt']);
+      allow create: if
+        (signedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(
+            ['ownerId', 'title', 'body', 'read', 'createdAt']))
+        // إشعار هدية الشحن يصل المستلم من الأدمن وحده.
+        || (isAdmin()
+          && request.resource.data.keys().hasOnly(
+            ['ownerId', 'title', 'body', 'read', 'createdAt'])
+          && request.resource.data.read == false
+          && request.resource.data.title is string
+          && request.resource.data.title.size() <= 120
+          && request.resource.data.body is string
+          && request.resource.data.body.size() <= 1000);
       allow update: if signedIn()
         && resource.data.ownerId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
