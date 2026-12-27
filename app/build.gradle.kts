@@ -20,13 +20,13 @@ decodeAsset("icon.png.b64", "ic_launcher.png")
 
 android {
     namespace = "com.waqas.socialboost"
-    compileSdk = 34
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.waqas.socialboost"
         minSdk = 24
-        targetSdk = 34
-        versionCode = 6
-        versionName = "1.1.4"
+        targetSdk = 36
+        versionCode = 7
+        versionName = "1.1.5"
     }
     // مفتاح توقيع ثابت من أسرار GitHub Actions فقط؛ لا يوضع
     // المفتاح ولا كلمات مروره في المستودع العام. دون الأسرار

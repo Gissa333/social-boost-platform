@@ -83,7 +83,9 @@ service cloud.firestore {
           && request.resource.data.coins is int
           && request.resource.data.coins > resource.data.coins
           && request.resource.data.coins <= resource.data.coins + 10000000);
-      allow delete: if isAdmin();
+      // حذف الحساب نهائيًا من داخل التطبيق (شرط Google Play):
+      allow delete: if isAdmin()
+        || (signedIn() && request.auth.uid == userId);
     }
 
     match /boost_accounts/{accountId} {
@@ -158,7 +160,9 @@ service cloud.firestore {
           && request.resource.data.amount <= 10000000
           && request.resource.data.note is string
           && request.resource.data.note.size() <= 500);
-      allow update, delete: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.ownerId == request.auth.uid);
     }
 
     match /boost_events/{eventId} {
@@ -173,7 +177,9 @@ service cloud.firestore {
         && request.resource.data.type in ['click', 'visit']
         && request.resource.data.keys().hasOnly(
           ['ownerId', 'accountId', 'type', 'visitorId', 'createdAt']);
-      allow update, delete: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.ownerId == request.auth.uid);
     }
 
     match /boost_notifications/{notificationId} {
@@ -219,7 +225,9 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.keys().hasOnly(['uid', 'createdAt']);
-      allow update, delete: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid);
     }
 
     match /boost_referral_claims/{claimId} {

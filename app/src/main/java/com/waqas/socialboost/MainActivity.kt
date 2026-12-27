@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.credentials.CredentialManager
@@ -35,6 +36,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.Base64
 import android.view.Gravity
+import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -153,6 +155,39 @@ class MainActivity : Activity() {
     private var formCategory = Categories.ALL.first()
     private var formDescription = ""
     private var formPublished = true
+
+    /**
+     * targetSdk 35+ يفرض edge-to-edge: المحتوى يرسم خلف شريطي
+     * الحالة والتنقل. نغلّف كل شاشة بحاوية تضيف حشوة بمقدار
+     * أشرطة النظام ولوحة المفاتيح حتى لا يُحجب أي عنصر.
+     */
+    override fun setContentView(view: View?) {
+        if (view == null) { super.setContentView(view); return }
+        val container = FrameLayout(this).apply {
+            setBackgroundColor(Palette.DEEP)
+            addView(view, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            setOnApplyWindowInsetsListener { v, insets ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() or WindowInsets.Type.ime()
+                    )
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(
+                        insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight, insets.systemWindowInsetBottom
+                    )
+                }
+                insets
+            }
+        }
+        super.setContentView(container)
+        container.requestApplyInsets()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1596,6 +1631,29 @@ class MainActivity : Activity() {
             authMode = "login"
             renderAuth()
         }, 20)
+        content.addFull(softButton("حذف حسابي وبياناتي نهائيًا", Palette.RED) {
+            AlertDialog.Builder(this)
+                .setTitle("حذف الحساب نهائيًا؟")
+                .setMessage(
+                    "سيُحذف حسابك في روّج حسابك وكل بياناتك: ملفك وحساباتك " +
+                    "المدرجة وعملاتك وإشعاراتك، ولا يمكن التراجع عن ذلك."
+                )
+                .setPositiveButton("احذف حسابي") { _, _ ->
+                    runRepo({ repo.deleteMyAccount() }, onDone = {
+                        try {
+                            if (FacebookSdk.isInitialized()) {
+                                LoginManager.getInstance().logOut()
+                            }
+                        } catch (e: Exception) { /* الحساب حُذف أصلًا */ }
+                        clearUserState(clearAuthDrafts = true)
+                        authMode = "login"
+                        toast("حُذف حسابك وبياناتك نهائيًا.")
+                        renderAuth()
+                    })
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+        }, 12)
     }
 
     private fun renderAdmin(content: LinearLayout) {

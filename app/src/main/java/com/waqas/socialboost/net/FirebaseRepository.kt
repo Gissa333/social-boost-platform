@@ -96,6 +96,36 @@ class FirebaseRepository(context: Context) : BoostRepository {
 
     override fun signOut() = prefs.edit().clear().apply()
 
+    /**
+     * حذف حساب المستخدم نهائيًا (شرط Google Play عند إنشاء الحسابات):
+     * حساباته الاجتماعية المدرجة وإشعاراته ومعاملاته وأحداثه وكود
+     * دعوته ومستند ملفه، ثم حساب Firebase Auth نفسه. تتطلب قواعد
+     * Firestore المنشورة السماح للمالك بحذف مستنداته (firestore.rules).
+     */
+    override fun deleteMyAccount() {
+        ensureFreshToken()
+        val myUid = uid
+        fun deleteOwned(collection: String, field: String) {
+            queryByField(collection, field, myUid).forEach { (id, _) ->
+                runCatching {
+                    requestRaw("DELETE", "${documentsBase()}/$collection/${enc(id)}", "", idToken)
+                }
+            }
+        }
+        deleteOwned("boost_accounts", "ownerId")
+        deleteOwned("boost_notifications", "ownerId")
+        deleteOwned("boost_transactions", "ownerId")
+        deleteOwned("boost_events", "ownerId")
+        deleteOwned("boost_referral_codes", "uid")
+        runCatching {
+            requestRaw("DELETE", "${documentsBase()}/boost_users/${enc(myUid)}", "", idToken)
+        }
+        val url = "https://identitytoolkit.googleapis.com/v1/accounts:delete" +
+            "?key=${enc(FirebaseConfig.WEB_API_KEY)}"
+        postJson(url, JSONObject().put("idToken", idToken), null)
+        prefs.edit().clear().apply()
+    }
+
     private fun authRequest(action: String, email: String, password: String) {
         val url = "https://identitytoolkit.googleapis.com/v1/accounts:$action" +
             "?key=${enc(FirebaseConfig.WEB_API_KEY)}"

@@ -31,6 +31,8 @@ interface BoostRepository {
     /** تبادل رمز قوقل/فيسبوك بجلسة Firebase عند توفر إعداداتهما. */
     fun signInWithProvider(providerId: String, providerToken: String)
     fun signOut()
+    /** حذف حساب المستخدم نفسه وبياناته نهائيًا (شرط Google Play). */
+    fun deleteMyAccount()
 
     fun fetchMe(): BoostUser?
     fun saveProfile(name: String, photo: String)
@@ -141,6 +143,11 @@ class DemoRepository(context: Context) : BoostRepository {
     }
 
     override fun signOut() { uid = ""; email = "" }
+
+    override fun deleteMyAccount() {
+        // الوضع التجريبي محلي بالكامل: مسح كل بيانات الجهاز.
+        prefs.edit().clear().apply()
+    }
 
     private fun userJson(): JSONObject? {
         val users = load("users")
