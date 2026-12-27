@@ -87,7 +87,11 @@ class FirebaseRepository(context: Context) : BoostRepository {
         val response = postJson(url, body, null)
         storeSession(response)
         email = response.optString("email", email)
-        ensureUserDocument(response.optString("displayName"))
+        // اسم وصورة مزود دخول هذا الحساب نفسه فقط، لا أي جلسة سابقة.
+        ensureUserDocument(
+            response.optString("displayName"),
+            response.optString("photoUrl")
+        )
     }
 
     override fun signOut() = prefs.edit().clear().apply()
@@ -133,14 +137,29 @@ class FirebaseRepository(context: Context) : BoostRepository {
         if (idToken.isBlank()) throw FirebaseException("انتهت الجلسة، سجّل الدخول من جديد.")
     }
 
-    private fun ensureUserDocument(name: String) {
+    private fun ensureUserDocument(name: String, photo: String = "") {
         ensureFreshToken()
-        if (getDocumentOrNull("boost_users", uid) != null) return
+        val existing = getDocumentOrNull("boost_users", uid)
+        if (existing != null) {
+            // ملف محفوظ لا يُكتب فوقه؛ يُملأ الفراغ فقط من مزود الدخول.
+            val fill = mutableMapOf<String, Any>()
+            if (existing.optString("name").isBlank() && name.isNotBlank()) {
+                fill["name"] = name.trim()
+            }
+            if (existing.optString("photo").isBlank() && photo.isNotBlank()) {
+                fill["photo"] = photo
+            }
+            if (fill.isNotEmpty()) {
+                fill["updatedAt"] = System.currentTimeMillis()
+                patchDocument("boost_users", uid, fill)
+            }
+            return
+        }
         val now = System.currentTimeMillis()
         val code = referralCodeFor(uid)
         createDocument("boost_users", uid, mapOf(
             "uid" to uid, "name" to name.trim(), "email" to email,
-            "photo" to "", "coins" to CoinRules.WELCOME_COINS,
+            "photo" to photo, "coins" to CoinRules.WELCOME_COINS,
             "role" to "user", "banned" to false,
             "profileComplete" to false, "profileRewardClaimed" to false,
             "lastDailyClaimAt" to 0L, "referralCode" to code,
@@ -167,6 +186,7 @@ class FirebaseRepository(context: Context) : BoostRepository {
     }
 
     override fun saveProfile(name: String, photo: String) {
+        if (uid.isBlank()) throw FirebaseException("سجّل الدخول أولًا.")
         ensureFreshToken()
         val patch = mutableMapOf<String, Any>(
             "name" to name.trim(),

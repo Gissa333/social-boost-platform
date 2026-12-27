@@ -46,6 +46,35 @@ data class BoostUser(
     val isAdmin: Boolean get() = role == "admin"
 }
 
+/** مسودة الملف الشخصي مربوطة بصاحبها: لا تظهر لحساب آخر أبدًا. */
+data class ProfileDraft(
+    val ownerUid: String = "",
+    val name: String = "",
+    val photo: String = ""
+)
+
+object ProfileDraftLogic {
+    /**
+     * عند تبديل الحساب تُستبدل المسودة كلها باسم وصورة صاحب
+     * الجلسة الحالية من الخادم، وعند بقاء الحساب نفسه تُحفظ
+     * تعديلات لم تُحفظ بعد ولا تُمسح أثناء الكتابة.
+     */
+    fun bind(
+        current: ProfileDraft, uid: String,
+        serverName: String, serverPhoto: String
+    ): ProfileDraft =
+        if (uid.isNotBlank() && current.ownerUid == uid) {
+            current.copy(
+                name = current.name.ifBlank { serverName },
+                photo = current.photo.ifBlank { serverPhoto }
+            )
+        } else {
+            ProfileDraft(ownerUid = uid, name = serverName, photo = serverPhoto)
+        }
+
+    fun clear(): ProfileDraft = ProfileDraft()
+}
+
 data class SocialAccount(
     val id: String = "",
     val ownerId: String = "",

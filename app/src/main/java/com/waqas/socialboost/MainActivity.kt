@@ -53,6 +53,8 @@ import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
 import com.waqas.socialboost.data.DiscoveryLogic
 import com.waqas.socialboost.data.Platform
+import com.waqas.socialboost.data.ProfileDraft
+import com.waqas.socialboost.data.ProfileDraftLogic
 import com.waqas.socialboost.data.ReportLogic
 import com.waqas.socialboost.data.SocialAccount
 import com.waqas.socialboost.data.UsernameRules
@@ -111,8 +113,9 @@ class MainActivity : Activity() {
     private var draftPassword = ""
     private var draftReferral = ""
     private var draftSearch = ""
-    private var draftProfileName = ""
-    private var draftPhoto = ""
+    // مسودة الملف مربوطة بـuid صاحبها، وتُمسح عند الخروج وتبديل الحساب.
+    private var profileDraft = ProfileDraft()
+    private var pendingPhotoUid = ""
     private var filterPlatform: String? = null
     private var filterCategory: String? = null
     private var reportMonthly = false
@@ -163,6 +166,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadAll(after: () -> Unit) {
+        val uidAtStart = repo.uid
         runRepo({
             val user = repo.fetchMe()
             val all = repo.fetchAccounts()
@@ -172,6 +176,8 @@ class MainActivity : Activity() {
             val reps = if (user?.isAdmin == true) repo.fetchReports() else emptyList()
             listOf(user, all, txs, evs, notifs, reps)
         }, onDone = { result ->
+            // نتيجة جلسة سابقة بعد تبديل الحساب: تُهمل ولا تُعرض.
+            if (repo.uid != uidAtStart) return@runRepo
             @Suppress("UNCHECKED_CAST")
             me = result[0] as BoostUser?
             @Suppress("UNCHECKED_CAST")
@@ -184,8 +190,9 @@ class MainActivity : Activity() {
             notifications = result[4] as List<AppNotification>
             @Suppress("UNCHECKED_CAST")
             reports = result[5] as List<AccountReport>
-            if (draftProfileName.isBlank()) draftProfileName = me?.name ?: ""
-            if (draftPhoto.isBlank()) draftPhoto = me?.photo ?: ""
+            profileDraft = ProfileDraftLogic.bind(
+                profileDraft, repo.uid, me?.name ?: "", me?.photo ?: ""
+            )
             checkBoostExpiry()
             after()
         }, onError = { message ->
@@ -194,9 +201,33 @@ class MainActivity : Activity() {
         })
     }
 
+    /**
+     * مسح حالة الجلسة كلها من الذاكرة: الملف والحسابات والعملات
+     * والمسودات والنماذج، حتى لا يتسرب شيء لحساب آخر يدخل بعدها.
+     */
+    private fun clearUserState(clearAuthDrafts: Boolean) {
+        me = null
+        accounts = emptyList(); transactions = emptyList()
+        events = emptyList(); notifications = emptyList(); reports = emptyList()
+        profileDraft = ProfileDraftLogic.clear()
+        pendingPhotoUid = ""
+        draftSearch = ""; filterPlatform = null; filterCategory = null
+        reportMonthly = false
+        editingAccount = null
+        formPlatform = Platform.TIKTOK
+        formUsername = ""; formDisplayName = ""
+        formCategory = Categories.ALL.first()
+        formDescription = ""; formPublished = true
+        tab = "discover"
+        if (clearAuthDrafts) {
+            draftName = ""; draftEmail = ""; draftPassword = ""; draftReferral = ""
+        }
+    }
+
     private fun checkBoostExpiry() {
         val prefs = getSharedPreferences("boost_local", MODE_PRIVATE)
-        val notified = prefs.getStringSet("expiryNotified", emptySet()) ?: emptySet()
+        val key = "expiryNotified:${repo.uid}"
+        val notified = prefs.getStringSet(key, emptySet()) ?: emptySet()
         val now = System.currentTimeMillis()
         val expired = accounts.filter {
             it.ownerId == repo.uid && it.boostUntil in 1 until now &&
@@ -206,7 +237,7 @@ class MainActivity : Activity() {
         if (expired.isEmpty()) return
         val updated = notified.toMutableSet()
         expired.forEach { updated.add("${it.id}:${it.boostUntil}") }
-        prefs.edit().putStringSet("expiryNotified", updated).apply()
+        prefs.edit().putStringSet(key, updated).apply()
         executor.execute {
             expired.forEach {
                 try {
@@ -441,7 +472,7 @@ class MainActivity : Activity() {
                 try { repo.applyReferralCode(draftReferral) } catch (e: Exception) { /* يُبلَّغ تاليًا */ }
             }
         }, onDone = {
-            tab = "discover"
+            clearUserState(clearAuthDrafts = true)
             loadAll { renderMain() }
         })
     }
@@ -465,8 +496,7 @@ class MainActivity : Activity() {
                 try { repo.applyReferralCode(draftReferral) } catch (e: Exception) { /* يُبلَّغ تاليًا */ }
             }
         }, onDone = {
-            draftPassword = ""
-            tab = "discover"
+            clearUserState(clearAuthDrafts = true)
             loadAll { renderMain() }
         })
     }
@@ -1058,23 +1088,50 @@ class MainActivity : Activity() {
             }
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = rounded(Palette.PALE, 55, this@MainActivity)
-            val bitmap = decodePhoto(draftPhoto.ifBlank { user?.photo ?: "" })
+            val photoValue = profileDraft.photo.ifBlank { user?.photo ?: "" }
+            val bitmap = decodePhoto(photoValue)
             if (bitmap != null) setImageBitmap(bitmap)
-            else setImageResource(R.drawable.ic_launcher)
+            else {
+                setImageResource(R.drawable.ic_launcher)
+                // صورة مزود الدخول رابط بعيد: تُحمَّل لصاحب الجلسة فقط.
+                if (photoValue.startsWith("http")) {
+                    val ownerUid = repo.uid
+                    executor.execute {
+                        try {
+                            val bytes = java.net.URL(photoValue).openStream()
+                                .use { it.readBytes() }
+                            val remote = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (remote != null) runOnUiThread {
+                                if (repo.uid == ownerUid &&
+                                    profileDraft.photo == photoValue
+                                ) setImageBitmap(remote)
+                            }
+                        } catch (e: Exception) { /* تبقى الأيقونة الافتراضية */ }
+                    }
+                }
+            }
             setOnClickListener { pickPhoto() }
         }
         content.addFull(photoView, 12)
         content.addFull(softButton("تغيير صورة البروفايل") { pickPhoto() }, 8)
         content.addFull(text("الاسم الكامل", 15f, Palette.INK, true), 14)
-        val nameInput = input("اسمك الكامل", draftProfileName)
-        watch(nameInput) { draftProfileName = it }
+        val nameInput = input("اسمك الكامل", profileDraft.name)
+        watch(nameInput) {
+            if (profileDraft.ownerUid == repo.uid) {
+                profileDraft = profileDraft.copy(name = it)
+            }
+        }
         content.addFull(nameInput, 6)
         content.addFull(text("البريد: ${user?.email ?: repo.email}", 14f, Palette.MUTED), 10)
         content.addFull(text("رصيدك: 🪙 ${user?.coins ?: 0} • كود دعوتك: ${user?.referralCode ?: "—"}",
             14f, Palette.MUTED), 4)
         content.addFull(primaryButton("حفظ الملف الشخصي") {
-            if (draftProfileName.isBlank()) { toast("أدخل اسمك."); return@primaryButton }
-            runRepo({ repo.saveProfile(draftProfileName, draftPhoto) }, onDone = {
+            if (profileDraft.ownerUid != repo.uid) {
+                toast("أعد تحميل حسابك قبل حفظ الملف."); return@primaryButton
+            }
+            if (profileDraft.name.isBlank()) { toast("أدخل اسمك."); return@primaryButton }
+            val draftToSave = profileDraft
+            runRepo({ repo.saveProfile(draftToSave.name, draftToSave.photo) }, onDone = {
                 toast("حُفظ ملفك الشخصي.")
                 loadAll { renderMain() }
             })
@@ -1084,9 +1141,12 @@ class MainActivity : Activity() {
 
         content.addFull(softButton("تسجيل الخروج", Palette.RED) {
             repo.signOut()
-            me = null; accounts = emptyList(); transactions = emptyList()
-            events = emptyList(); notifications = emptyList(); reports = emptyList()
-            draftPassword = ""
+            // إنهاء جلسة فيسبوك أيضًا حتى يمكن الدخول بحساب آخر.
+            try {
+                if (FacebookSdk.isInitialized()) LoginManager.getInstance().logOut()
+            } catch (e: Exception) { /* جلسة المنصة أُغلقت أصلًا */ }
+            clearUserState(clearAuthDrafts = true)
+            authMode = "login"
             renderAuth()
         }, 20)
     }
@@ -1155,6 +1215,7 @@ class MainActivity : Activity() {
     // ---------- صورة البروفايل ----------
 
     private fun pickPhoto() {
+        pendingPhotoUid = repo.uid
         val intent = Intent(Intent.ACTION_PICK).apply { type = "image/*" }
         try {
             @Suppress("DEPRECATION")
@@ -1180,7 +1241,12 @@ class MainActivity : Activity() {
                 scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
                 val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                 runOnUiThread {
-                    draftPhoto = "data:image/jpeg;base64,$base64"
+                    if (pendingPhotoUid != repo.uid ||
+                        profileDraft.ownerUid != repo.uid
+                    ) return@runOnUiThread
+                    profileDraft = profileDraft.copy(
+                        photo = "data:image/jpeg;base64,$base64"
+                    )
                     toast("اختيرت الصورة، اضغط حفظ الملف الشخصي.")
                     renderMain()
                 }

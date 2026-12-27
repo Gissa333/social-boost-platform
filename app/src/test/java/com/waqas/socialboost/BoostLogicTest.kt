@@ -5,6 +5,8 @@ import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
 import com.waqas.socialboost.data.DiscoveryLogic
 import com.waqas.socialboost.data.Platform
+import com.waqas.socialboost.data.ProfileDraft
+import com.waqas.socialboost.data.ProfileDraftLogic
 import com.waqas.socialboost.data.ReportLogic
 import com.waqas.socialboost.data.SocialAccount
 import com.waqas.socialboost.data.UsernameRules
@@ -119,6 +121,31 @@ class BoostLogicTest {
         assertEquals(50L, daily.coinsSpent)
         assertEquals(20L, daily.coinsEarned)
         assertEquals(1L, daily.boosts)
+    }
+
+    @Test
+    fun profileDraftNeverLeaksBetweenAccounts() {
+        val first = ProfileDraftLogic.bind(
+            ProfileDraft(), "uid-1", "الاسم الأول", "photo-1"
+        )
+        assertEquals("الاسم الأول", first.name)
+        // خروج ودخول بحساب آخر: يظهر اسم وصورة الثاني فقط.
+        val second = ProfileDraftLogic.bind(
+            first, "uid-2", "الاسم الثاني", "photo-2"
+        )
+        assertEquals("uid-2", second.ownerUid)
+        assertEquals("الاسم الثاني", second.name)
+        assertEquals("photo-2", second.photo)
+        // حساب بلا صورة محفوظة لا يرث صورة الأول.
+        val bare = ProfileDraftLogic.bind(first, "uid-3", "ثالث", "")
+        assertEquals("", bare.photo)
+        // الحساب نفسه: تعديل غير محفوظ لا يُمسح عند إعادة التحميل.
+        val editing = first.copy(name = "تعديل جارٍ")
+        val rebound = ProfileDraftLogic.bind(
+            editing, "uid-1", "الاسم الأول", "photo-1"
+        )
+        assertEquals("تعديل جارٍ", rebound.name)
+        assertEquals(ProfileDraft(), ProfileDraftLogic.clear())
     }
 
     @Test
