@@ -1,6 +1,7 @@
 package com.waqas.socialboost
 
 import com.waqas.socialboost.data.AccountEvent
+import com.waqas.socialboost.data.CoinCelebrationLogic
 import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
 import com.waqas.socialboost.data.DiscoveryLogic
@@ -146,6 +147,21 @@ class BoostLogicTest {
         )
         assertEquals("تعديل جارٍ", rebound.name)
         assertEquals(ProfileDraft(), ProfileDraftLogic.clear())
+    }
+
+    @Test
+    fun coinCelebrationOnlyOnRealEarning() {
+        val now = 1_700_000_000_000L
+        // ترحيبية لحساب جديد لم يُحتفل به بعد.
+        assertTrue(CoinCelebrationLogic.welcomeDue(now - 60_000, now, false))
+        // لا تكرار عند إعادة فتح الشاشة.
+        assertFalse(CoinCelebrationLogic.welcomeDue(now - 60_000, now, true))
+        // حساب قديم لا احتفال ترحيبيًا له.
+        assertFalse(CoinCelebrationLogic.welcomeDue(now - 86_400_000, now, false))
+        // مكافأة إكمال الملف عند أول استلام فقط.
+        assertTrue(CoinCelebrationLogic.profileRewardEarned(false, true))
+        assertFalse(CoinCelebrationLogic.profileRewardEarned(true, true))
+        assertFalse(CoinCelebrationLogic.profileRewardEarned(false, false))
     }
 
     @Test

@@ -75,6 +75,15 @@ object ProfileDraftLogic {
     fun clear(): ProfileDraft = ProfileDraft()
 }
 
+/** قرار احتفال العملات: عند الكسب الفعلي فقط، ولا يتكرر بلا كسب جديد. */
+object CoinCelebrationLogic {
+    fun welcomeDue(createdAt: Long, now: Long, alreadyCelebrated: Boolean): Boolean =
+        !alreadyCelebrated && createdAt > 0 && now - createdAt in 0..300_000L
+
+    fun profileRewardEarned(claimedBefore: Boolean, claimedAfter: Boolean): Boolean =
+        !claimedBefore && claimedAfter
+}
+
 data class SocialAccount(
     val id: String = "",
     val ownerId: String = "",

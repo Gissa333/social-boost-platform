@@ -29,7 +29,33 @@ object Palette {
     const val GREEN = 0xFF2E7D32.toInt()
     const val ORANGE = 0xFFF57C00.toInt()
     const val RED = 0xFFC62828.toInt()
+    const val GOLD = 0xFFFFC107.toInt()
+    const val GOLD_LIGHT = 0xFFFFE082.toInt()
+    const val VIOLET = 0xFF7C4DFF.toInt()
+    const val PINK = 0xFFEC407A.toInt()
+    const val STROKE = 0xFFE1D5F5.toInt()
 }
+
+/** تدرج الهوية البنفسجية من العميق إلى الوردي. */
+fun gradient(activity: Activity, radiusDp: Int, vararg colors: Int): GradientDrawable =
+    GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        if (colors.isEmpty()) intArrayOf(Palette.DEEP, Palette.VIOLET, Palette.PINK)
+        else colors
+    ).apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = activity.dp(radiusDp).toFloat()
+    }
+
+/** تدرج ذهبي لشارات العملات. */
+fun goldGradient(activity: Activity, radiusDp: Int = 999): GradientDrawable =
+    gradient(activity, radiusDp, Palette.GOLD_LIGHT, Palette.GOLD, 0xFFFF8F00.toInt())
+
+fun ovalGradient(activity: Activity): GradientDrawable =
+    GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(Palette.VIOLET, Palette.PINK, Palette.GOLD)
+    ).apply { shape = GradientDrawable.OVAL }
 
 fun Activity.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -71,8 +97,9 @@ fun Activity.primaryButton(label: String, onClick: () -> Unit): Button =
         textSize = 16f
         setTextColor(Color.WHITE)
         setTypeface(typeface, Typeface.BOLD)
-        background = rounded(Palette.BLUE, 14, this@primaryButton)
-        setPadding(dp(16), dp(10), dp(16), dp(10))
+        background = gradient(this@primaryButton, 16)
+        elevation = dp(3).toFloat()
+        setPadding(dp(16), dp(12), dp(16), dp(12))
         setOnClickListener { onClick() }
     }
 
@@ -81,8 +108,10 @@ fun Activity.softButton(label: String, color: Int = Palette.BLUE, onClick: () ->
         text = label
         textSize = 14f
         setTextColor(color)
-        background = rounded(Palette.PALE, 12, this@softButton)
-        setPadding(dp(12), dp(6), dp(12), dp(6))
+        background = rounded(Palette.PALE, 14, this@softButton).apply {
+            setStroke(dp(1), Palette.STROKE)
+        }
+        setPadding(dp(12), dp(8), dp(12), dp(8))
         setOnClickListener { onClick() }
     }
 
@@ -95,8 +124,10 @@ fun Activity.input(
     textSize = 16f
     setTextColor(Palette.INK)
     setHintTextColor(Palette.MUTED)
-    background = rounded(Color.WHITE, 12, this@input)
-    setPadding(dp(14), dp(12), dp(14), dp(12))
+    background = rounded(Color.WHITE, 14, this@input).apply {
+        setStroke(dp(1), Palette.STROKE)
+    }
+    setPadding(dp(14), dp(13), dp(14), dp(13))
     inputType = when {
         password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         numeric -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -108,9 +139,11 @@ fun Activity.input(
 
 fun Activity.card(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
-    background = rounded(Color.WHITE, 18, this@card)
+    background = rounded(Color.WHITE, 20, this@card).apply {
+        setStroke(dp(1), Palette.STROKE)
+    }
     setPadding(dp(16), dp(14), dp(16), dp(14))
-    elevation = dp(2).toFloat()
+    elevation = dp(3).toFloat()
     layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
     ).apply { bottomMargin = dp(12) }

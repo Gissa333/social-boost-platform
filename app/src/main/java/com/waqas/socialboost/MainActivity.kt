@@ -40,6 +40,7 @@ import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Spinner
@@ -49,6 +50,7 @@ import com.waqas.socialboost.data.AccountReport
 import com.waqas.socialboost.data.AppNotification
 import com.waqas.socialboost.data.BoostUser
 import com.waqas.socialboost.data.Categories
+import com.waqas.socialboost.data.CoinCelebrationLogic
 import com.waqas.socialboost.data.CoinRules
 import com.waqas.socialboost.data.CoinTransaction
 import com.waqas.socialboost.data.DiscoveryLogic
@@ -67,6 +69,9 @@ import com.waqas.socialboost.ui.addWeighted
 import com.waqas.socialboost.ui.card
 import com.waqas.socialboost.ui.column
 import com.waqas.socialboost.ui.dp
+import com.waqas.socialboost.ui.goldGradient
+import com.waqas.socialboost.ui.gradient
+import com.waqas.socialboost.ui.ovalGradient
 import com.waqas.socialboost.ui.input
 import com.waqas.socialboost.ui.primaryButton
 import com.waqas.socialboost.ui.rounded
@@ -119,6 +124,11 @@ class MainActivity : Activity() {
     private var filterPlatform: String? = null
     private var filterCategory: String? = null
     private var reportMonthly = false
+
+    // احتفال عملات معلّق: يُضبط عند كسب فعلي فقط ويُستهلك مرة واحدة.
+    private var pendingCelebrationCoins = 0L
+    private var profileRewardClaimedBefore: Boolean? = null
+    private var coinBadge: TextView? = null
 
     private var editingAccount: SocialAccount? = null
     private var formPlatform = Platform.TIKTOK
@@ -195,6 +205,7 @@ class MainActivity : Activity() {
             )
             checkBoostExpiry()
             after()
+            maybeCelebrateCoins()
         }, onError = { message ->
             toast(message)
             if (repo.isSignedIn) renderMain() else renderAuth()
@@ -210,6 +221,9 @@ class MainActivity : Activity() {
         accounts = emptyList(); transactions = emptyList()
         events = emptyList(); notifications = emptyList(); reports = emptyList()
         profileDraft = ProfileDraftLogic.clear()
+        pendingCelebrationCoins = 0L
+        profileRewardClaimedBefore = null
+        coinBadge = null
         pendingPhotoUid = ""
         draftSearch = ""; filterPlatform = null; filterCategory = null
         reportMonthly = false
@@ -221,6 +235,146 @@ class MainActivity : Activity() {
         tab = "discover"
         if (clearAuthDrafts) {
             draftName = ""; draftEmail = ""; draftPassword = ""; draftReferral = ""
+        }
+    }
+
+    /**
+     * احتفال كسب العملات: عملات ذهبية تدور وتقفز وتطير نحو شارة
+     * الرصيد مع عدّاد يزداد ورنين قصير مولّد داخل التطبيق.
+     * يعمل عند كسب فعلي فقط، مرة واحدة، دون حجب اللمس.
+     */
+    private fun maybeCelebrateCoins() {
+        val user = me ?: return
+        var amount = pendingCelebrationCoins
+        pendingCelebrationCoins = 0L
+        val claimedBefore = profileRewardClaimedBefore
+        profileRewardClaimedBefore = null
+        if (claimedBefore != null && CoinCelebrationLogic.profileRewardEarned(
+                claimedBefore, user.profileRewardClaimed
+            )
+        ) amount += CoinRules.PROFILE_COMPLETE_COINS
+        val prefs = getSharedPreferences("boost_local", MODE_PRIVATE)
+        val welcomeKey = "welcomeCelebrated:${repo.uid}"
+        if (CoinCelebrationLogic.welcomeDue(
+                user.createdAt, System.currentTimeMillis(),
+                prefs.getBoolean(welcomeKey, false)
+            )
+        ) {
+            prefs.edit().putBoolean(welcomeKey, true).apply()
+            amount += CoinRules.WELCOME_COINS
+        }
+        if (amount <= 0) return
+        playCoinChime()
+        animateCoins(amount, user.coins)
+    }
+
+    private fun animateCoins(amount: Long, newBalance: Long) {
+        val decor = window.decorView as? FrameLayout ?: return
+        val width = decor.width.takeIf { it > 0 } ?: return
+        val height = decor.height.takeIf { it > 0 } ?: return
+        // عدّاد الرصيد يزداد تدريجيًا حتى القيمة الجديدة.
+        coinBadge?.let { badge ->
+            val from = (newBalance - amount).coerceAtLeast(0)
+            android.animation.ValueAnimator.ofInt(from.toInt(), newBalance.toInt())
+                .apply {
+                    duration = 1100
+                    addUpdateListener {
+                        if (badge.isAttachedToWindow) {
+                            badge.text = "🪙 ${it.animatedValue}"
+                        }
+                    }
+                    start()
+                }
+        }
+        val label = text(
+            "+$amount 🪙", 30f, Palette.ORANGE, true, Gravity.CENTER
+        ).apply {
+            isClickable = false; isFocusable = false
+            setShadowLayer(6f, 0f, 2f, 0x66000000)
+        }
+        decor.addView(label, FrameLayout.LayoutParams(dp(220), dp(60)).apply {
+            leftMargin = width / 2 - dp(110); topMargin = height / 2 - dp(120)
+        })
+        label.scaleX = 0.4f; label.scaleY = 0.4f; label.alpha = 0f
+        label.animate().alpha(1f).scaleX(1.15f).scaleY(1.15f)
+            .translationY(-dp(50).toFloat()).setDuration(450)
+            .withEndAction {
+                label.animate().alpha(0f).translationY(-dp(110).toFloat())
+                    .setDuration(650)
+                    .withEndAction { decor.removeView(label) }.start()
+            }.start()
+        // سبع عملات ذهبية: قفز ودوران ثم تطاير نحو أعلى الشاشة.
+        repeat(7) { i ->
+            val coin = text("🪙", 34f, Palette.GOLD, true, Gravity.CENTER).apply {
+                isClickable = false; isFocusable = false
+                background = goldGradient(this@MainActivity)
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+            }
+            val startX = width / 2 - dp(30) + (i - 3) * dp(26)
+            val startY = height / 2
+            decor.addView(coin, FrameLayout.LayoutParams(dp(60), dp(60)).apply {
+                leftMargin = startX; topMargin = startY
+            })
+            coin.alpha = 0f
+            coin.animate().alpha(1f)
+                .translationY(-dp(90 + (i % 3) * 40).toFloat())
+                .rotationY(720f).setStartDelay(i * 70L).setDuration(480)
+                .withEndAction {
+                    coin.animate()
+                        .translationX((width - dp(90) - startX).toFloat())
+                        .translationY(-(startY - dp(30)).toFloat())
+                        .rotationY(1080f).scaleX(0.35f).scaleY(0.35f).alpha(0.15f)
+                        .setDuration(620)
+                        .withEndAction { decor.removeView(coin) }.start()
+                }.start()
+        }
+    }
+
+    /** رنين عملات قصير يُولَّد برمجيًا، يحترم كتم الجهاز. */
+    private fun playCoinChime() {
+        try {
+            val audio = getSystemService(Context.AUDIO_SERVICE)
+                as android.media.AudioManager
+            if (audio.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT) return
+            if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0) return
+        } catch (e: Exception) { return }
+        executor.execute {
+            try {
+                val sampleRate = 44100
+                val durationMs = 420
+                val count = sampleRate * durationMs / 1000
+                val pcm = ShortArray(count)
+                for (i in 0 until count) {
+                    val t = i.toDouble() / sampleRate
+                    // نغمتان متعاقبتان كرنين عملة: مي ثم سي عالية.
+                    val freq = if (t < 0.09) 1318.5 else 1975.5
+                    val envelope = kotlin.math.exp(-9.0 * t)
+                    val value = kotlin.math.sin(2 * Math.PI * freq * t) * envelope
+                    pcm[i] = (value * 16000).toInt().toShort()
+                }
+                val track = android.media.AudioTrack.Builder()
+                    .setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_GAME)
+                            .setContentType(
+                                android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION
+                            ).build()
+                    )
+                    .setAudioFormat(
+                        android.media.AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(count * 2)
+                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(pcm, 0, count)
+                track.play()
+                Thread.sleep(durationMs + 120L)
+                track.release()
+            } catch (e: Exception) { /* الصوت ترف لا يعيق الكسب */ }
         }
     }
 
@@ -290,7 +444,7 @@ class MainActivity : Activity() {
     private fun showSplash() {
         val root = column(24).apply {
             gravity = Gravity.CENTER
-            setBackgroundColor(Palette.DEEP)
+            background = gradient(this@MainActivity, 0)
         }
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher)
@@ -309,19 +463,46 @@ class MainActivity : Activity() {
 
     private fun renderAuth() {
         val root = column(20)
-        root.addFull(text("روّج حسابك", 30f, Palette.DEEP, true, Gravity.CENTER), 12)
-        root.addFull(
+        val hero = column(18).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = gradient(this@MainActivity, 26)
+            elevation = dp(4).toFloat()
+        }
+        hero.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(92), dp(92))
+        })
+        hero.addFull(text("روّج حسابك", 32f, Color.WHITE, true, Gravity.CENTER), 10)
+        hero.addFull(
             text(
-                "منصة ترويج واكتشاف حسابات اجتماعية. العملات للإبراز داخل المنصة، والمتابعة اختيار حر للزائر.",
-                15f, Palette.MUTED, false, Gravity.CENTER
+                "اكتشف حسابات اجتماعية وأبرز حسابك بالعملات الذهبية داخل المنصة، والمتابعة اختيار حر للزائر.",
+                15f, Color.WHITE, false, Gravity.CENTER
             ), 6
         )
+        hero.addFull(
+            text(
+                "🪙 ${CoinRules.WELCOME_COINS} عملة ترحيبية عند إنشاء حسابك",
+                15f, Palette.INK, true, Gravity.CENTER
+            ).apply {
+                background = goldGradient(this@MainActivity)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+            }, 12
+        )
+        root.addFull(hero, 4)
         if (repo.isDemo) {
             root.addFull(demoBanner(), 14)
         }
         val toggle = row()
-        toggle.addWeighted(softButton("تسجيل الدخول") { authMode = "login"; renderAuth() })
-        toggle.addWeighted(softButton("حساب جديد") { authMode = "register"; renderAuth() })
+        toggle.addWeighted(softButton(
+            "تسجيل الدخول", if (authMode == "login") Color.WHITE else Palette.BLUE
+        ) { authMode = "login"; renderAuth() }.apply {
+            if (authMode == "login") background = gradient(this@MainActivity, 14)
+        })
+        toggle.addWeighted(softButton(
+            "حساب جديد", if (authMode == "register") Color.WHITE else Palette.BLUE
+        ) { authMode = "register"; renderAuth() }.apply {
+            if (authMode == "register") background = gradient(this@MainActivity, 14)
+        })
         root.addFull(toggle, 16)
 
         if (authMode == "register") {
@@ -526,11 +707,18 @@ class MainActivity : Activity() {
 
     private fun header(): View {
         val bar = row().apply {
-            setBackgroundColor(Palette.DEEP)
+            background = gradient(this@MainActivity, 0)
             setPadding(dp(16), dp(14), dp(16), dp(14))
+            elevation = dp(4).toFloat()
         }
-        bar.addWeighted(text("روّج حسابك", 22f, Color.WHITE, true))
-        bar.addView(text("🪙 ${me?.coins ?: 0}", 17f, 0xFFFFD54F.toInt(), true))
+        bar.addWeighted(text("✦ روّج حسابك", 22f, Color.WHITE, true))
+        val badge = text("🪙 ${me?.coins ?: 0}", 17f, Palette.INK, true).apply {
+            background = goldGradient(this@MainActivity)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            elevation = dp(2).toFloat()
+        }
+        coinBadge = badge
+        bar.addView(badge)
         return bar
     }
 
@@ -549,12 +737,12 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }
         tabs.forEach { (id, label) ->
-            val button = softButton(label, if (tab == id) Palette.DEEP else Palette.MUTED) {
+            val button = softButton(label, if (tab == id) Color.WHITE else Palette.MUTED) {
                 tab = id
                 editingAccount = null
                 renderMain()
             }
-            if (tab == id) button.background = rounded(Palette.PALE, 12, this)
+            if (tab == id) button.background = gradient(this, 14)
             bar.addWeighted(button)
         }
         return bar
@@ -640,7 +828,10 @@ class MainActivity : Activity() {
         }
         card.addFull(badge)
         if (account.isBoosted()) {
-            card.addFull(text("⭐ ${boostRemainingText(account)}", 13f, Palette.ORANGE, true), 6)
+            card.addFull(text("⭐ ${boostRemainingText(account)}", 13f, Palette.INK, true).apply {
+                background = goldGradient(this@MainActivity)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            }, 6)
         }
         card.addFull(text("@${account.username}", 17f, Palette.INK, true), 8)
         if (account.displayName.isNotBlank()) {
@@ -896,12 +1087,18 @@ class MainActivity : Activity() {
     private fun renderCoins(content: LinearLayout) {
         val user = me
         content.addFull(text("عملاتي", 22f, Palette.DEEP, true), 8)
-        val balanceCard = card()
-        balanceCard.addFull(text("رصيدك الحالي", 15f, Palette.MUTED, false, Gravity.CENTER))
-        balanceCard.addFull(text("🪙 ${user?.coins ?: 0}", 36f, Palette.DEEP, true, Gravity.CENTER), 4)
+        val balanceCard = card().apply {
+            background = gradient(this@MainActivity, 24)
+            elevation = dp(5).toFloat()
+        }
+        balanceCard.addFull(text("رصيدك الحالي", 15f, Color.WHITE, false, Gravity.CENTER))
+        balanceCard.addFull(
+            text("🪙 ${user?.coins ?: 0}", 40f, Palette.GOLD_LIGHT, true, Gravity.CENTER)
+                .apply { setShadowLayer(8f, 0f, 3f, 0x66000000) }, 4
+        )
         balanceCard.addFull(
             text("العملات للإبراز داخل المنصة فقط، ولا تُشترى بها متابعات.",
-                13f, Palette.MUTED, false, Gravity.CENTER), 4
+                13f, Color.WHITE, false, Gravity.CENTER), 4
         )
         content.addFull(balanceCard, 12)
 
@@ -919,6 +1116,7 @@ class MainActivity : Activity() {
                     mapOf("lastDailyClaimAt" to System.currentTimeMillis())
                 )
             }, onDone = {
+                pendingCelebrationCoins += CoinRules.DAILY_COINS
                 toast("أضيفت ${CoinRules.DAILY_COINS} عملة إلى رصيدك.")
                 loadAll { renderMain() }
             })
@@ -952,6 +1150,7 @@ class MainActivity : Activity() {
         })
         inviteActions.addWeighted(softButton("استلام مكافآت الدعوة") {
             runRepo({ repo.claimReferralRewards() }, onDone = { count ->
+                if (count > 0) pendingCelebrationCoins += CoinRules.REFERRAL_COINS * count
                 toast(if (count > 0) "استلمت مكافأة $count دعوة." else "لا مكافآت دعوة بانتظارك.")
                 loadAll { renderMain() }
             })
@@ -964,6 +1163,7 @@ class MainActivity : Activity() {
             content.addFull(softButton("تطبيق كود الدعوة") {
                 if (draftReferral.isBlank()) { toast("أدخل كود الدعوة."); return@softButton }
                 runRepo({ repo.applyReferralCode(draftReferral) }, onDone = {
+                    pendingCelebrationCoins += CoinRules.REFERRAL_COINS
                     draftReferral = ""
                     toast("طُبق الكود وأضيفت مكافأتك.")
                     loadAll { renderMain() }
@@ -1087,7 +1287,8 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = rounded(Palette.PALE, 55, this@MainActivity)
+            background = ovalGradient(this@MainActivity)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             val photoValue = profileDraft.photo.ifBlank { user?.photo ?: "" }
             val bitmap = decodePhoto(photoValue)
             if (bitmap != null) setImageBitmap(bitmap)
@@ -1131,6 +1332,7 @@ class MainActivity : Activity() {
             }
             if (profileDraft.name.isBlank()) { toast("أدخل اسمك."); return@primaryButton }
             val draftToSave = profileDraft
+            profileRewardClaimedBefore = user?.profileRewardClaimed ?: false
             runRepo({ repo.saveProfile(draftToSave.name, draftToSave.photo) }, onDone = {
                 toast("حُفظ ملفك الشخصي.")
                 loadAll { renderMain() }
